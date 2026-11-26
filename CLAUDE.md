@@ -27,7 +27,8 @@ Windows용 Electron 앱. 폴더별 모델·effort로 Claude Code를 연다. 메�
 
 ## 배포
 - 모델 목록만 바뀔 때: `catalog.json` 수정 + `version` 1 올림 → main에 푸시. 앱 재배포는 필요 없다
-- 앱·스킬 변경: 커밋 → `git tag vX.Y.Z` → `git push origin vX.Y.Z`. Actions가 빌드·릴리스하고 설치된 앱이 스스로 업데이트한다
-- 태그를 올리기 전에 `npm test` 통과를 확인한다
-- 릴리스 파일(exe·blockmap·latest.yml)은 워크플로가 gh CLI로 올린다. electron-builder의 `--publish always`는 릴리스를 두 번 만들고 파일을 빠뜨린 적이 있어 쓰지 않는다
-- 배포 뒤 `gh release view vX.Y.Z --json assets`로 파일 3개가 다 있는지 확인한다. latest.yml이 없으면 설치된 앱이 업데이트를 못 본다
+- 앱·스킬 변경: 커밋 → `npm run release:local -- X.Y.Z`. 이 PC에서 테스트 → 빌드 → 태그 → 푸시 → 릴리스 업로드 → 파일 3개 확인까지 하고, 설치된 앱이 스스로 업데이트한다. `--dry-run`은 빌드까지만 한다(`scripts/release-local.mjs`)
+- GitHub Actions(`.github/workflows/release.yml`)는 같은 절차의 예비 수단이다. 2026-11-26 기준 GitHub 계정이 결제 문제로 잠겨 Actions가 시작되지 않는다. 잠금이 풀리면 태그 푸시 때 워크플로도 돌아 같은 릴리스에 파일을 덮어쓴다
+- package.json의 version은 올리지 않는다. 버전은 태그가 정하고 빌드할 때만 잠깐 넣는다
+- 릴리스 파일(exe·blockmap·latest.yml)은 gh CLI로 올린다. electron-builder의 `--publish always`는 릴리스를 두 번 만들고 파일을 빠뜨린 적이 있어 쓰지 않는다
+- 배포 스크립트가 마지막에 파일 3개를 확인한다. 손으로 볼 때는 `gh release view vX.Y.Z --json assets`. latest.yml이 없으면 설치된 앱이 업데이트를 못 본다
