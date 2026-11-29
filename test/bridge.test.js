@@ -263,7 +263,7 @@ test('chatOpen: 검증(없는 프로젝트·원격·폴더·키·resume UUID)과
   assert.equal(o.model, 'fable');
   assert.equal(o.effort, 'high');
   assert.equal(o.permissionMode, 'plan', 'extraArgs의 --permission-mode');
-  assert.deepEqual(o.extraArgs, { verbose: null });
+  assert.deepEqual(o.extraArgs, { chrome: null, verbose: null }, 'Claude in Chrome 기본 + 사용자 인자');
   assert.equal(o.claudePath, 'C:/bin/claude.exe');
   assert.equal(o.resume, undefined);
   assert.equal(o.env.GLM_DELEGATE, 'on');

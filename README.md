@@ -52,6 +52,7 @@
 - 위임 기록은 각 저장소의 `.glm/runs/`에 남고 커밋되지 않습니다. 되돌리기(`--rollback`)와 후속 지시(`--resume`)는 `skills/glm-delegate/SKILL.md`에 정리되어 있습니다.
 - Claude Code가 끝나도 탭은 그 폴더의 PowerShell로 남습니다. 이어서 하려면 화면에 안내된 `claude --continue …`를 입력합니다. 설정에서 끌 수 있습니다.
 - 행의 ⋯ 버튼에서 이름, 폴더, claude 추가 인자(예: `--permission-mode plan`), 순서를 바꿉니다.
+- Claude 구독 세션(분담·Claude만)에서는 크롬 연동(Claude in Chrome)이 기본으로 켜집니다. 끄려면 추가 인자에 `--no-chrome`을 넣으세요. GLM만 세션과 원격(SSH) 세션에는 적용되지 않습니다.
 
 ## 원격(SSH) 프로젝트
 

@@ -43,6 +43,16 @@ export function splitArgs(s) {
   return res;
 }
 
+/** Claude in Chrome을 기본으로 켤지. 순수 함수(테스트 대상). */
+export function chromeDefault(s, env = process.env) {
+  if (!s || s.mode === 'glm') return false; // GLM 전용 세션은 z.ai 연결·설정 폴더가 달라 대상이 아니다
+  const ssh = new Set(['ssh_connection', 'ssh_client', 'ssh_tty']); // 원격(SSH) 안에서는 그쪽 크롬에 붙이지 않는다
+  for (const [k, v] of Object.entries(env || {})) if (v && ssh.has(String(k).toLowerCase())) return false;
+  const userSet = t => t === '--chrome' || t === '--no-chrome' || t.startsWith('--chrome=') || t.startsWith('--no-chrome=');
+  if (splitArgs(s.extraArgs).some(userSet)) return false; // 사용자가 직접 적은 것이 항상 이긴다
+  return !(s.ext && s.ext.chrome === false); // 폴더별 끄기 옵션(나중에 붙일 자리)
+}
+
 /** 세션 설정 → claude 인자·환경. 순수 함수(테스트 대상). */
 export function buildSession(s, { env = process.env, key = '', home = os.homedir() } = {}) {
   const e = {};
@@ -52,6 +62,7 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
   }
   const args = [];
   const warnings = [];
+  const chrome = chromeDefault(s, env);
   let lines;
   if (s.mode === 'glm') {
     const m = s.worker.model;
@@ -83,6 +94,7 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
       lines = [`Claude 전용: ${s.main.model}, effort ${s.main.effort || '기본'} (Claude 구독, 위임 안 함)`];
     }
   }
+  if (chrome) args.push('--chrome'); // Claude in Chrome 기본 켜기 — model/effort 뒤, 사용자 인자 앞
   if (s.extraArgs) args.push(...splitArgs(s.extraArgs));
   if (s.resume !== undefined && s.resume !== null && s.resume !== '') {
     if (isUuid(s.resume)) args.push('--resume', s.resume);
@@ -93,7 +105,7 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
     e.STUDIO_ORG = path.join(s.path, '.studio', 'org.json');
   }
   e.CLAUDE_LAUNCHER_PROJECT = s.name || '';
-  return { env: e, args, lines, warnings };
+  return { env: e, args, lines, warnings, chrome };
 }
 
 /** 이 시작기 옆에 함께 설치되는 스튜디오 도구(studio.mjs)의 절대 경로 */
@@ -157,11 +169,12 @@ export function buildChatSession(s, { env = process.env, key = '', home = os.hom
     env: b.env,
     model,
     effort: useEffort(effort) ? effort : null,
-    extraArgs,
+    extraArgs: b.chrome ? { chrome: null, ...(extraArgs || {}) } : extraArgs, // chrome 먼저, 그다음 사용자 인자
     permissionMode: permissionMode || null,
     configDir: worker ? (b.env.CLAUDE_CONFIG_DIR || null) : null,
     resume: isUuid(s.resume) ? s.resume : null,
     warnings: b.warnings,
+    chrome: b.chrome,
   };
 }
 

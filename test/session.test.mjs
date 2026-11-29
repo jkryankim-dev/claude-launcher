@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSession, buildChatSession, chatExtraArgs, runStudioEnsure, splitArgs } from '../runtime/start-session.mjs';
+import { buildSession, buildChatSession, chatExtraArgs, chromeDefault, runStudioEnsure, splitArgs } from '../runtime/start-session.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../runtime/start-session.mjs');
 const base = {
@@ -19,7 +19,7 @@ const env = { PATH: '/bin', ANTHROPIC_API_KEY: 'sk-ant-x', ANTHROPIC_BASE_URL: '
 
 test('분담: 구독 세션(ANTHROPIC_* 제거) + 작업자 설정 전달', () => {
   const b = buildSession({ ...base, mode: 'split' }, { env });
-  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high']);
+  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high', '--chrome']);
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'CLAUDECODE']) assert.equal(b.env[k], undefined, k);
   assert.equal(b.env.GLM_MODEL, 'glm-5.3');
   assert.equal(b.env.GLM_EFFORT, 'max');
@@ -32,7 +32,7 @@ test('분담: 구독 세션(ANTHROPIC_* 제거) + 작업자 설정 전달', () =
 
 test('Claude만: 위임 끔, effort 기본이면 --effort 생략', () => {
   const b = buildSession({ ...base, mode: 'claude', main: { model: 'opus', effort: 'off' } }, { env });
-  assert.deepEqual(b.args, ['--model', 'opus']);
+  assert.deepEqual(b.args, ['--model', 'opus', '--chrome']);
   assert.equal(b.env.GLM_DELEGATE, 'off');
   assert.equal(b.env.GLM_MODEL, undefined);
 });
@@ -95,7 +95,7 @@ const UUID = '1f0e8d9a-2345-4bc8-8d9a-c0ffee123456';
 
 test('resume: UUID면 --resume 인자, 아니면 무시하고 경고', () => {
   const b = buildSession({ ...base, mode: 'claude', resume: UUID }, { env });
-  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high', '--resume', UUID]);
+  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high', '--chrome', '--resume', UUID]);
   for (const bad of ['not-uuid', '../../../etc/passwd', '1f0e8d9a-2345-4bc8-8d9a-c0ffee12345', 123]) {
     const w = buildSession({ ...base, mode: 'claude', resume: bad }, { env });
     assert.ok(!w.args.includes('--resume'), `${JSON.stringify(bad)} → --resume 없음`);
@@ -112,7 +112,7 @@ test('시작기 --dry-run 출력에도 --resume이 반영된다', () => {
   const r = spawnSync(process.execPath, [SCRIPT, '--project', 'p3', '--home', home, '--dry-run'], { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
-  assert.deepEqual(j.args, ['--model', 'fable', '--effort', 'high', '--resume', UUID]);
+  assert.deepEqual(j.args, ['--model', 'fable', '--effort', 'high', '--chrome', '--resume', UUID]);
 });
 
 // ── 스튜디오 조직도 심기 ──
@@ -145,6 +145,48 @@ test('runStudioEnsure: 실제 폴더에 심기, 두 번째는 조용히, 실패�
   assert.deepEqual(await runStudioEnsure({ ...base, mode: 'claude' }), [], 'ext.studio가 아니면 아무 일 없음');
 });
 
+// ── Claude in Chrome 기본 켜기 ──
+test('chromeDefault: 모드·SSH 환경·사용자 인자·ext 옵션의 조합', () => {
+  assert.equal(chromeDefault({ ...base, mode: 'split' }, env), true);
+  assert.equal(chromeDefault({ ...base, mode: 'claude' }, env), true);
+  assert.equal(chromeDefault({ ...base, mode: 'glm' }, env), false, 'GLM 전용 세션은 대상이 아니다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude' }, { ...env, SSH_CONNECTION: '1.2.3.4 5555 1.2.3.4 22' }), false, 'SSH 안이면 끈다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude' }, { ...env, ssh_client: 'x' }), false, '소문자 키도 찾는다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude' }, { ...env, SSH_TTY: '', SSH_CLIENT: '' }), true, '빈 문자열 값은 없는 것으로 본다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '--no-chrome' }, env), false);
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '--chrome' }, env), false, '사용자가 정했으면 이기지 않는다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '--no-chrome=never' }, env), false, '= 꼴도 사용자 지정');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '--chrome=always' }, env), false);
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '--append "--chrome x"' }, env), true, '따옴표 안 값은 토큰과 정확히 같지 않으므로 자동 추가');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', ext: { chrome: false } }, env), false, '폴더별 끄기');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', ext: { chrome: true } }, env), true);
+  assert.equal(chromeDefault({ ...base, mode: 'claude', ext: { studio: true } }, env), true, 'ext에 chrome이 없으면 켠다');
+  assert.equal(chromeDefault({ ...base, mode: 'claude', extraArgs: '' }, env), true);
+  assert.equal(chromeDefault(null, env), false, '세션 없음 방어');
+});
+
+test('buildSession: chrome이 model/effort 뒤·사용자 인자 앞에 들어가고 chrome 값으로 알려 준다', () => {
+  const b = buildSession({ ...base, mode: 'claude', extraArgs: '--verbose --append "x y"', resume: UUID }, { env });
+  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high', '--chrome', '--verbose', '--append', 'x y', '--resume', UUID]);
+  assert.equal(b.chrome, true);
+  const glm = buildSession({ ...base, mode: 'glm' }, { env, key: 'zk' });
+  assert.equal(glm.chrome, false);
+  assert.ok(!glm.args.includes('--chrome'));
+  const ssh = buildSession({ ...base, mode: 'split' }, { env: { ...env, SSH_CONNECTION: 'c' } });
+  assert.equal(ssh.chrome, false);
+  assert.deepEqual(ssh.args, ['--model', 'fable', '--effort', 'high']);
+  const off = buildSession({ ...base, mode: 'claude', extraArgs: '--no-chrome' }, { env });
+  assert.equal(off.chrome, false);
+  assert.deepEqual(off.args, ['--model', 'fable', '--effort', 'high', '--no-chrome'], '사용자 토큰은 그대로 전달');
+  const dup = buildSession({ ...base, mode: 'claude', extraArgs: '--chrome --verbose' }, { env });
+  assert.deepEqual(dup.args, ['--model', 'fable', '--effort', 'high', '--chrome', '--verbose'], '중복 없이 사용자 것만 한 번');
+  const extOff = buildSession({ ...base, mode: 'claude', ext: { chrome: false } }, { env });
+  assert.equal(extOff.chrome, false);
+  assert.deepEqual(extOff.args, ['--model', 'fable', '--effort', 'high']);
+  const lines = buildSession({ ...base, mode: 'claude' }, { env });
+  assert.deepEqual(lines.lines, ['Claude 전용: fable, effort high (Claude 구독, 위임 안 함)'], '안내 문구는 바꾸지 않는다');
+});
+
 // ── 채팅 세션 구성(buildChatSession) ──
 test('buildChatSession: 모드별 환경이 buildSession과 정확히 같고 모델·effort·configDir·resume을 돌려준다', () => {
   for (const mode of ['split', 'claude', 'glm']) {
@@ -165,6 +207,27 @@ test('buildChatSession: 모드별 환경이 buildSession과 정확히 같고 모
   assert.equal(buildChatSession({ ...base, mode: 'claude', resume: UUID }, { env }).resume, UUID);
   assert.equal(buildChatSession({ ...base, mode: 'claude', resume: 'junk' }, { env }).resume, null);
   assert.equal(buildChatSession({ ...base, mode: 'claude', extraArgs: '--permission-mode plan' }, { env }).permissionMode, 'plan');
+});
+
+test('buildChatSession: chrome 기본 — extraArgs에 chrome:null을 앞에 넣고, glm·SSH·--no-chrome은 넣지 않는다', () => {
+  const plain = buildChatSession({ ...base, mode: 'claude', extraArgs: '' }, { env });
+  assert.deepEqual(plain.extraArgs, { chrome: null }, '사용자 인자가 없어도 { chrome: null }');
+  assert.equal(plain.chrome, true);
+  const withArgs = buildChatSession({ ...base, mode: 'split', extraArgs: '--verbose' }, { env });
+  assert.deepEqual(withArgs.extraArgs, { chrome: null, verbose: null }, '키 순서: chrome 먼저, 그다음 사용자 인자');
+  assert.deepEqual(Object.keys(withArgs.extraArgs), ['chrome', 'verbose'], '키 순서 고정');
+  assert.equal(withArgs.chrome, true);
+  const no = buildChatSession({ ...base, mode: 'claude', extraArgs: '--no-chrome' }, { env });
+  assert.deepEqual(no.extraArgs, { 'no-chrome': null }, '사용자 --no-chrome은 그대로');
+  assert.equal(no.chrome, false);
+  const glm = buildChatSession({ ...base, mode: 'glm' }, { env, key: 'zk' });
+  assert.equal(glm.extraArgs, undefined, 'glm은 기존과 동일');
+  assert.equal(glm.chrome, false);
+  const glmArgs = buildChatSession({ ...base, mode: 'glm', extraArgs: '--verbose' }, { env, key: 'zk' });
+  assert.deepEqual(glmArgs.extraArgs, { verbose: null }, 'glm은 사용자 인자만');
+  const ssh = buildChatSession({ ...base, mode: 'claude' }, { env: { ...env, ssh_client: '1' } });
+  assert.equal(ssh.extraArgs, undefined);
+  assert.equal(ssh.chrome, false);
 });
 
 test('chatExtraArgs 변환 표: skip-permissions·permission-mode·무시할 model/effort·flag=value·값 붙은 flag·순서', () => {

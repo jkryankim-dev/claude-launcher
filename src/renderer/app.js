@@ -551,6 +551,7 @@ ${userModelsHTML()}</section>
 ${connField}
 <div id="p-prof">${profileHTML(p, { studio: true })}</div>
 <label class="field"><span>claude 추가 인자 (선택)</span><input id="p-extra" value="${esc(p.extraArgs || '')}" placeholder="--permission-mode plan"></label>
+<p class="muted">크롬 연동(Claude in Chrome)은 기본으로 켜집니다. 끄려면 --no-chrome을 적으세요.</p>
 <div class="actions"><button type="button" class="btn ghost danger" data-act="remove">목록에서 빼기</button><button type="button" class="btn ghost" data-act="up">위로</button><button type="button" class="btn ghost" data-act="down">아래로</button><span class="grow"></span><button type="submit" class="btn primary">저장</button></div>
 </form>`, root => {
       wirePairs(root);
