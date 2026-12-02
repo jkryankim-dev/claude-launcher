@@ -1,8 +1,8 @@
 # Claude 런처
 
-폴더마다 메인(Claude 구독)과 작업자(GLM, z.ai)의 모델·effort를 정해 두고, 클릭하면 그 설정으로 Windows Terminal에서 Claude Code를 여는 Windows 앱입니다. 메인 세션(Fable 등)은 설계와 리뷰를 맡고, 토큰이 많이 드는 반복 작업은 GLM 작업자가 맡습니다.
+폴더마다 메인(Claude 구독) 모델·effort와 **난이도 등급 배정표**를 정해 두고, 클릭하면 그 설정으로 Windows Terminal에서 Claude Code를 여는 Windows 앱입니다. 메인 세션(Fable 등)은 설계와 리뷰를 맡고, 일을 받으면 등급(1 단순 / 2 일반 / 3 판단 / 4 심층)을 정해 표대로 GLM 작업자(z.ai) 또는 Claude 하위 모델(sonnet·opus 등)에게 맡깁니다.
 
-- 폴더별 기본값: 모드(분담 / Claude만 / GLM만), 메인 모델·effort, 작업자 모델·effort, 열기 방식(런처 안 / 터미널 탭 / 새 창 / VS Code)
+- 폴더별 기본값: 모드(분담 / Claude만 / GLM만(비상구)), 메인 모델·effort, 등급 배정표(등급 4개 · 프리셋 절약/균형/품질), 열기 방식(런처 안 / 터미널 탭 / 새 창 / VS Code)
 - 런처 안 터미널: 런처 창의 탭에서 바로 Claude Code를 쓰고, 여러 폴더를 탭으로 오가며 작업
 - 여러 폴더를 골라 Windows Terminal 한 창에 분할로 열기 (최대 2×2, 그 이상은 같은 창의 새 탭)
 - 앱과 위임 스킬은 GitHub 릴리스에서 스스로 업데이트하고, 모델·effort 목록은 [업데이트 확인]으로 갱신
@@ -39,16 +39,18 @@
 
 | 모드 | 열리는 세션 | 위임 |
 |---|---|---|
-| 분담 | 메인 모델로 여는 Claude 구독 세션 (예: `claude --model fable --effort high`) | 반복 작업은 glm-delegate 스킬로 GLM 작업자에게 넘김 |
+| 분담 | 메인 모델로 여는 Claude 구독 세션 (예: `claude --model fable --effort high`). 시작할 때 등급 배정표가 시스템 프롬프트에 들어간다 | 등급별로 맡김: 모델이 `glm`으로 시작하는 등급은 glm-delegate 스킬(GLM 작업자), 그 밖은 Agent 도구(Claude 하위 모델) |
 | Claude만 | Claude 구독 세션 | 하지 않음 |
-| GLM만 | z.ai 엔드포인트에 연결한 세션 (설정 폴더 `~/.claude-glm`) | 하지 않음 |
+| GLM만(비상구) | z.ai 엔드포인트에 연결한 세션 (설정 폴더 `~/.claude-glm`). 구독 한도가 바닥났을 때 쓴다 | 하지 않음 |
+
+등급 배정표의 기본값은 1 단순 = glm-5.3-flash·low, 2 일반 = glm-5.3·max, 3 판단 = sonnet, 4 심층 = opus입니다. 프리셋은 절약(3등급도 GLM, 4등급 sonnet) · 균형(기본값) · 품질(1등급 haiku, 2등급 sonnet, 3·4등급 opus)이고, 등급마다 모델·effort를 직접 고를 수도 있습니다. 옛 설정의 작업자 모델은 2등급으로 옮겨집니다.
 
 - 행의 **열기** 또는 행 더블클릭으로 엽니다. 열기 방식이 **런처 안**이면 런처 창 위쪽에 탭이 생기고 그 안에서 바로 작업합니다. 체크한 뒤 **선택한 폴더를 분할 창으로 열기**를 누르면 Windows Terminal 한 창에 나란히 열립니다.
 - 런처 안 터미널에서는 Ctrl+Tab으로 탭을 바꿉니다. 글자를 선택한 뒤 Ctrl+C나 우클릭으로 복사하고, Ctrl+V나 우클릭으로 붙여넣습니다. Shift+Enter는 Claude 입력창의 줄바꿈입니다.
 - 런처 창을 닫으면 그 안의 세션도 끝나므로 닫기 전에 확인 창이 뜹니다. 업데이트를 적용할 때도 같습니다.
 - 모든 폴더의 열기 방식을 한 번에 바꾸려면 설정 → 새 폴더 기본값에서 열기 방식을 고르고 **이 열기 방식을 모든 폴더에 적용**을 누릅니다.
 - 행 왼쪽 색은 모드 색이고, 열린 탭(런처 안, Windows Terminal)도 같은 색입니다.
-- 분담 모드에서는 평소처럼 일을 시키면 됩니다. 여러 파일에 같은 규칙을 적용하는 일 같은 반복 작업은 메인 세션이 명세를 써서 GLM에 넘기고, 요약만 받아 리뷰합니다. 직접 지시하려면 "GLM에 위임해서 …"라고 말합니다.
+- 분담 모드에서는 평소처럼 일을 시키면 됩니다. 메인 세션이 일의 등급을 정해 표대로 맡기고(1·2등급은 명세를 써서 GLM에, 3·4등급은 Agent 도구로 Claude 하위 모델에), 요약만 받아 리뷰합니다. 같은 등급에서 2번 실패하면 한 등급 올려 맡깁니다. 직접 지시하려면 "2등급으로 맡겨서 …"라고 말합니다.
 - 위임 기록은 각 저장소의 `.glm/runs/`에 남고 커밋되지 않습니다. 되돌리기(`--rollback`)와 후속 지시(`--resume`)는 `skills/glm-delegate/SKILL.md`에 정리되어 있습니다.
 - Claude Code가 끝나도 탭은 그 폴더의 PowerShell로 남습니다. 이어서 하려면 화면에 안내된 `claude --continue …`를 입력합니다. 설정에서 끌 수 있습니다.
 - 행의 ⋯ 버튼에서 이름, 폴더, claude 추가 인자(예: `--permission-mode plan`), 순서를 바꿉니다.
@@ -96,7 +98,7 @@ Windows 미니PC(예: 테일스케일로 묶은 홈서버)의 폴더를 로컬 �
 |---|---|
 | `%APPDATA%\claude-launcher\` | `config.json`(폴더 목록·기본값), `zai-key.dpapi`(암호화된 키), `runtime\`(세션 시작기), `sessions\`, `catalog.json`(받은 모델 목록) |
 | `%USERPROFILE%\.claude\skills\glm-delegate\` | 위임 스킬 |
-| `%USERPROFILE%\.claude\CLAUDE.md` | 표시 주석 사이의 분담 규칙만 관리. 처음 바꾸기 전 원본은 `CLAUDE.md.launcher-backup` |
+| `%USERPROFILE%\.claude\CLAUDE.md` | 표시 주석 사이의 작업 배정 규칙만 관리. 처음 바꾸기 전 원본은 `CLAUDE.md.launcher-backup` |
 | `%USERPROFILE%\.claude-glm\` | GLM만 모드 세션의 설정 |
 | `%USERPROFILE%\.claude-glm-worker\` | 위임 작업자의 설정 |
 

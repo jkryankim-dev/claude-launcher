@@ -169,8 +169,11 @@ function createBridge(deps) {
     }
     if (p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
     if (p.ext && p.ext.studio === true) {
-      try { const st = await getStudio(); await st.ensureStudio(p.path); } // 실패는 경고로만 — 채팅은 계속 연다
-      catch (e) { warn(`스튜디오 조직도 심기 실패(${p.name}): ${msg(e)}`); }
+      if (p.mode !== 'split') warn('조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.');
+      else {
+        try { const st = await getStudio(); await st.ensureStudio(p.path, { tiers: p.tiers, mainModel: p.main && p.main.model }); } // 실패는 경고로만 — 채팅은 계속 연다
+        catch (e) { warn(`스튜디오 조직도 심기 실패(${p.name}): ${msg(e)}`); }
+      }
     }
     let b;
     try {
@@ -188,7 +191,7 @@ function createBridge(deps) {
     try {
       r = await chatHost.open({
         id: chatId, cwd: p.path, env: b.env, model: b.model, effort: b.effort, resume: b.resume || undefined,
-        permissionMode: b.permissionMode || undefined, claudePath, extraArgs: b.extraArgs,
+        permissionMode: b.permissionMode || undefined, claudePath, extraArgs: b.extraArgs, appendSystemPrompt: b.appendSystemPrompt || undefined,
       });
     } catch (e) { return { ok: false, error: msg(e) }; }
     if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '채팅 세션을 열지 못했습니다' };

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSession, buildChatSession, chatExtraArgs, chromeDefault, runStudioEnsure, splitArgs } from '../runtime/start-session.mjs';
+import { buildSession, buildChatSession, chatExtraArgs, chromeDefault, runStudioEnsure, splitArgs, renderTierBrief, resolveTiers, claudeAlias, shellQuoteArg } from '../runtime/start-session.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../runtime/start-session.mjs');
 const base = {
@@ -19,7 +19,10 @@ const env = { PATH: '/bin', ANTHROPIC_API_KEY: 'sk-ant-x', ANTHROPIC_BASE_URL: '
 
 test('분담: 구독 세션(ANTHROPIC_* 제거) + 작업자 설정 전달', () => {
   const b = buildSession({ ...base, mode: 'split' }, { env });
-  assert.deepEqual(b.args, ['--model', 'fable', '--effort', 'high', '--chrome']);
+  assert.deepEqual(b.args.slice(0, 5), ['--model', 'fable', '--effort', 'high', '--chrome']);
+  assert.equal(b.args[5], '--append-system-prompt', '분담 모드는 배정표를 시스템 프롬프트에 덧붙인다');
+  assert.equal(b.args[6], b.brief);
+  assert.equal(b.args.length, 7);
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'CLAUDECODE']) assert.equal(b.env[k], undefined, k);
   assert.equal(b.env.GLM_MODEL, 'glm-5.3');
   assert.equal(b.env.GLM_EFFORT, 'max');
@@ -140,7 +143,7 @@ test('runStudioEnsure: 실제 폴더에 심기, 두 번째는 조용히, 실패�
   fs.writeFileSync(notDir, 'x');
   const bad = await runStudioEnsure({ ...s, path: notDir }); // 폴더가 아닌 경로 → 심기 실패
   assert.ok(bad.some(l => /실패|계속/.test(l)), JSON.stringify(bad));
-  const still = buildSession({ ...s, path: notDir, mode: 'claude' }, { env }); // 세션 구성은 계속된다
+  const still = buildSession({ ...s, path: notDir }, { env }); // 세션 구성은 계속된다
   assert.ok(still.env.STUDIO_ORG.includes('afile.txt'));
   assert.deepEqual(await runStudioEnsure({ ...base, mode: 'claude' }), [], 'ext.studio가 아니면 아무 일 없음');
 });
@@ -174,7 +177,7 @@ test('buildSession: chrome이 model/effort 뒤·사용자 인자 앞에 들어�
   assert.ok(!glm.args.includes('--chrome'));
   const ssh = buildSession({ ...base, mode: 'split' }, { env: { ...env, SSH_CONNECTION: 'c' } });
   assert.equal(ssh.chrome, false);
-  assert.deepEqual(ssh.args, ['--model', 'fable', '--effort', 'high']);
+  assert.deepEqual(ssh.args.slice(0, 5), ['--model', 'fable', '--effort', 'high', '--append-system-prompt']);
   const off = buildSession({ ...base, mode: 'claude', extraArgs: '--no-chrome' }, { env });
   assert.equal(off.chrome, false);
   assert.deepEqual(off.args, ['--model', 'fable', '--effort', 'high', '--no-chrome'], '사용자 토큰은 그대로 전달');
@@ -214,6 +217,7 @@ test('buildChatSession: chrome 기본 — extraArgs에 chrome:null을 앞에 넣
   assert.deepEqual(plain.extraArgs, { chrome: null }, '사용자 인자가 없어도 { chrome: null }');
   assert.equal(plain.chrome, true);
   const withArgs = buildChatSession({ ...base, mode: 'split', extraArgs: '--verbose' }, { env });
+  assert.ok(withArgs.appendSystemPrompt.startsWith('## 작업 배정표'), '분담 채팅은 배정표를 appendSystemPrompt로');
   assert.deepEqual(withArgs.extraArgs, { chrome: null, verbose: null }, '키 순서: chrome 먼저, 그다음 사용자 인자');
   assert.deepEqual(Object.keys(withArgs.extraArgs), ['chrome', 'verbose'], '키 순서 고정');
   assert.equal(withArgs.chrome, true);
@@ -242,4 +246,198 @@ test('chatExtraArgs 변환 표: skip-permissions·permission-mode·무시할 mod
   assert.deepEqual(chatExtraArgs('--foo=bar pos --flag -5'), { extraArgs: { foo: 'bar', flag: '-5' }, permissionMode: null }, '위치 인자는 버림, '-' 값은 받음');
   assert.deepEqual(chatExtraArgs('--dangerously-skip-permissions --permission-mode plan'), { extraArgs: undefined, permissionMode: 'plan' }, '뒤에 오는 쪽이 이긴다');
   assert.deepEqual(chatExtraArgs('pos -- --flag'), { extraArgs: { flag: null }, permissionMode: null }, '빈 이름(-- alone)·앞 위치 인자 무시');
+});
+
+// ── 등급 배정표(tiers) ──
+const TIERS_DEFAULT = {
+  t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+  t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+};
+const withTiers = (tiers, extra = {}) => ({ ...base, mode: 'split', tiers, ...extra });
+const rowOf = (brief, n) => brief.split('\n').find(l => l.startsWith(`| ${n} `));
+
+test('claudeAlias·resolveTiers: 별칭 판별, 옛 세션(tiers 없음)은 기본값 + t2←worker', () => {
+  assert.equal(claudeAlias('claude-opus-4-8'), 'opus');
+  assert.equal(claudeAlias('Sonnet'), 'sonnet');
+  assert.equal(claudeAlias('glm-5.3'), null);
+  assert.equal(claudeAlias('claude-xyz'), null);
+  assert.deepEqual(resolveTiers({}), TIERS_DEFAULT);
+  assert.equal(resolveTiers({ worker: { model: 'glm-5.3[1m]', effort: 'high' } }).t2.model, 'glm-5.3[1m]');
+  assert.equal(resolveTiers({ worker: { model: 'glm-5.3[1m]', effort: 'high' } }).t2.effort, 'high');
+  assert.equal(resolveTiers({ worker: { model: 'sonnet', effort: '' } }).t2.model, 'glm-5.3', '비 GLM worker는 채우지 않는다');
+  assert.equal(resolveTiers({ tiers: { t2: { model: 'glm-5.3-x', effort: 3 } }, worker: { model: 'glm-9' } }).t2.model, 'glm-5.3-x', 'tiers가 있으면 worker는 안 쓴다');
+  assert.equal(resolveTiers({ tiers: { t2: { model: '', effort: 3 } } }).t2.effort, 'max', '쓰레기 값은 기본으로');
+});
+
+test('renderTierBrief: split만, 기본 표(4행·방법·한도·보고 줄)', () => {
+  assert.equal(renderTierBrief({ ...base, mode: 'claude' }), '');
+  assert.equal(renderTierBrief({ ...base, mode: 'glm' }), '');
+  const b = renderTierBrief(withTiers(TIERS_DEFAULT));
+  assert.match(b, /^## 작업 배정표 \(이 세션\)/);
+  assert.match(rowOf(b, 1), /glm-5\.3-flash · low .*`tier: 1`/);
+  assert.match(rowOf(b, 2), /glm-5\.3 · max .*`tier: 2`/);
+  assert.match(rowOf(b, 3), /\| sonnet \| Agent 도구 `model: sonnet` \|/);
+  assert.match(rowOf(b, 4), /\| opus \| Agent 도구 `model: opus` \|/);
+  assert.match(b, /GLM 작업자는 최대 5개/);
+  assert.match(b, /Agent\)은 최대 2개/);
+  assert.match(b, /너는 N등급 작업자다\. 다시 위임하지 말고/);
+  assert.match(b, /1등급 a건 · 2등급 b건 · 3등급 c건 · 4등급 d건 · 직접 m건/);
+  assert.match(b, /2등급 명세로 보낸다/);
+});
+
+test('renderTierBrief: 메인과 같은 모델은 메인이 직접, 별칭 없는 Claude id는 직접 + 경고, effort는 Agent 행에 붙는다', () => {
+  const warnings = [];
+  const b = renderTierBrief(withTiers({ ...TIERS_DEFAULT, t3: { model: 'claude-xyz', effort: '' }, t4: { model: 'fable', effort: '' } }, { main: { model: 'fable', effort: 'medium' } }), warnings);
+  assert.match(rowOf(b, 3), /\| 메인이 직접 \| 메인이 직접 \|/);
+  assert.match(rowOf(b, 4), /\| 메인이 직접 \| 메인이 직접 \|/, '메인과 같은 별칭');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /3등급.*claude-xyz/);
+  assert.doesNotMatch(b, /Agent 도구로 맡길 때는/, 'Agent 등급이 없으면 Agent 문구를 뺀다');
+  assert.doesNotMatch(b, /Claude 하위 모델\(Agent\)/);
+  const eff = renderTierBrief(withTiers({ ...TIERS_DEFAULT, t3: { model: 'sonnet', effort: 'high' } }));
+  assert.match(rowOf(eff, 3), /`model: sonnet`, `effort: high`/);
+});
+
+test('renderTierBrief: 네 등급 모두 GLM / 모두 Claude', () => {
+  const allGlm = renderTierBrief(withTiers({ t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' }, t3: { model: 'glm-5.3', effort: 'max' }, t4: { model: 'glm-5.3', effort: '' } }));
+  assert.match(rowOf(allGlm, 4), /\| glm-5\.3 \| glm-delegate 명세 머리말에 `tier: 4` \|/, 'effort 없으면 모델만');
+  assert.match(allGlm, /GLM 작업자는 최대 5개/);
+  assert.doesNotMatch(allGlm, /Agent/);
+  const allClaude = renderTierBrief(withTiers({ t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' } }));
+  assert.doesNotMatch(allClaude, /GLM 작업자는 최대 5개/);
+  assert.doesNotMatch(allClaude, /glm-delegate/);
+  assert.match(allClaude, /Agent 도구로 맡길 때는/);
+  assert.doesNotMatch(allClaude, /2등급 명세로 보낸다/, 'GLM 등급이 없으면 2등급 명세 안내를 뺀다');
+});
+
+test('buildSession(split): GLM_TIERS·GLM_MODEL/EFFORT·GLM_DELEGATE 규칙', () => {
+  const b = buildSession(withTiers(TIERS_DEFAULT), { env });
+  assert.equal(b.env.GLM_DELEGATE, 'on');
+  assert.equal(b.env.GLM_MODEL, 'glm-5.3');
+  assert.equal(b.env.GLM_EFFORT, 'max');
+  assert.deepEqual(JSON.parse(b.env.GLM_TIERS), {
+    1: { model: 'glm-5.3-flash', effort: 'low' }, 2: { model: 'glm-5.3', effort: 'max' }, 3: { claude: 'sonnet' }, 4: { claude: 'opus' },
+  });
+  assert.deepEqual(b.lines, ['메인 fable, effort high (Claude 구독)', '1 단순 glm-5.3-flash·low  2 일반 glm-5.3·max  3 판단 sonnet  4 심층 opus']);
+  // t2가 Claude면 t1이 GLM_MODEL
+  const t1only = buildSession(withTiers({ ...TIERS_DEFAULT, t2: { model: 'sonnet', effort: '' } }), { env });
+  assert.equal(t1only.env.GLM_DELEGATE, 'on');
+  assert.equal(t1only.env.GLM_MODEL, 'glm-5.3-flash');
+  assert.equal(t1only.env.GLM_EFFORT, 'low');
+  // GLM이 t3에만 있으면 위임은 켜되 GLM_MODEL은 넣지 않는다(물려받은 환경의 값도 지운다)
+  const t3only = buildSession(withTiers({ t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'glm-5.3', effort: 'max' }, t4: { model: 'opus', effort: '' } }), { env });
+  assert.equal(t3only.env.GLM_DELEGATE, 'on');
+  assert.equal(t3only.env.GLM_MODEL, undefined);
+  // 모두 Claude면 위임 끔
+  const none = buildSession(withTiers({ t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' } }), { env });
+  assert.equal(none.env.GLM_DELEGATE, 'off');
+  assert.equal(none.env.GLM_MODEL, undefined);
+  assert.equal(none.env.GLM_KEY_FILE, undefined);
+  // 모두 GLM
+  const allGlm = buildSession(withTiers({ t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' }, t3: { model: 'glm-5.3', effort: 'max' }, t4: { model: 'glm-5.3', effort: 'max' } }), { env });
+  assert.deepEqual(Object.keys(JSON.parse(allGlm.env.GLM_TIERS)), ['1', '2', '3', '4']);
+  assert.ok(Object.values(JSON.parse(allGlm.env.GLM_TIERS)).every(t => t.model));
+  // 물려받은 GLM_TIERS는 지운다(claude·glm 모드는 새로 넣지 않는다)
+  const claude = buildSession({ ...base, mode: 'claude' }, { env: { ...env, GLM_TIERS: '{"1":{}}' } });
+  assert.equal(claude.env.GLM_TIERS, undefined);
+  assert.equal(claude.brief, '');
+  assert.ok(!claude.args.includes('--append-system-prompt'));
+  const glm = buildSession({ ...base, mode: 'glm' }, { env: { ...env, GLM_TIERS: '{"1":{}}' }, key: 'zk' });
+  assert.equal(glm.env.GLM_TIERS, undefined);
+  assert.equal(glm.brief, '');
+  assert.ok(!glm.args.includes('--append-system-prompt'));
+});
+
+test('buildSession(split): tiers가 없는 옛 세션은 예전과 같은 GLM_DELEGATE/GLM_MODEL/GLM_EFFORT (worker → t2)', () => {
+  const legacy = { ...base, mode: 'split', worker: { model: 'glm-5.3[1m]', effort: 'high' } };
+  const b = buildSession(legacy, { env });
+  assert.equal(b.env.GLM_DELEGATE, 'on');
+  assert.equal(b.env.GLM_MODEL, 'glm-5.3[1m]');
+  assert.equal(b.env.GLM_EFFORT, 'high');
+  const noEffort = buildSession({ ...legacy, worker: { model: 'glm-5.3', effort: '' } }, { env });
+  assert.equal(noEffort.env.GLM_EFFORT, 'max');
+  assert.equal(b.env.GLM_KEY_FILE, '/k/zai-key.dpapi');
+});
+
+test('buildSession(split): 사용자 --append-system-prompt는 배정표 뒤에 합쳐 한 번만 전달(공백·= 형식)', () => {
+  const sp = buildSession(withTiers(TIERS_DEFAULT, { extraArgs: '--append-system-prompt "내 지침 하나" --verbose' }), { env });
+  assert.equal(sp.args.filter(a => a === '--append-system-prompt').length, 1);
+  const i = sp.args.indexOf('--append-system-prompt');
+  assert.equal(sp.args[i + 1], `${sp.brief}\n\n내 지침 하나`);
+  assert.equal(sp.args.filter(a => a === '내 지침 하나').length, 0, '사용자 토큰은 제거');
+  assert.ok(sp.args.includes('--verbose'));
+  assert.ok(sp.args.indexOf('--chrome') < i && i < sp.args.indexOf('--verbose'), 'chrome 뒤, 사용자 인자 앞');
+  const eq = buildSession(withTiers(TIERS_DEFAULT, { extraArgs: '--append-system-prompt=내지침' }), { env });
+  assert.equal(eq.args.filter(a => a.startsWith('--append-system-prompt')).length, 1);
+  assert.equal(eq.args[eq.args.indexOf('--append-system-prompt') + 1], `${eq.brief}\n\n내지침`);
+  // claude 모드에서는 사용자 값이 그대로 간다
+  const cl = buildSession({ ...base, mode: 'claude', extraArgs: '--append-system-prompt "내 지침"' }, { env });
+  assert.deepEqual(cl.args.slice(-2), ['--append-system-prompt', '내 지침']);
+});
+
+test('buildSession: 조직도 환경은 분담 모드에서만, 비분담이면 runStudioEnsure가 안내 한 줄', async () => {
+  for (const mode of ['claude', 'glm']) {
+    const b = buildSession({ ...base, mode, ext: { studio: true } }, { env, key: 'zk' });
+    assert.equal(b.env.STUDIO_TOOL, undefined, mode);
+    assert.equal(b.env.STUDIO_ORG, undefined, mode);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-nonsplit-'));
+  const lines = await runStudioEnsure({ ...base, mode: 'claude', path: dir, ext: { studio: true } });
+  assert.deepEqual(lines, ['조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.']);
+  assert.ok(!fs.existsSync(path.join(dir, '.studio')), '심지 않았다');
+});
+
+test('runStudioEnsure: ensureStudio 두 번째 인자로 { tiers, mainModel }을 넘긴다', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-args-'));
+  const tool = path.join(dir, 'fake-studio.mjs');
+  fs.writeFileSync(tool, 'export async function ensureStudio(p, opts) { globalThis.__seen = { p, opts }; return { seeded: false, warnings: [] }; }\n');
+  await runStudioEnsure({ ...base, mode: 'split', path: dir, ext: { studio: true }, tiers: TIERS_DEFAULT }, { tool });
+  assert.equal(globalThis.__seen.p, dir);
+  assert.deepEqual(globalThis.__seen.opts, { tiers: TIERS_DEFAULT, mainModel: 'fable' });
+  delete globalThis.__seen;
+});
+
+test('buildChatSession: appendSystemPrompt = 배정표, 사용자 append는 합쳐 옮기고 extraArgs에 중복으로 넣지 않는다', () => {
+  const plain = buildChatSession(withTiers(TIERS_DEFAULT), { env });
+  assert.ok(plain.appendSystemPrompt.startsWith('## 작업 배정표'));
+  assert.equal(plain.appendSystemPrompt, buildSession(withTiers(TIERS_DEFAULT), { env }).brief);
+  const sp = buildChatSession(withTiers(TIERS_DEFAULT, { extraArgs: '--append-system-prompt "내 지침" --verbose' }), { env });
+  assert.equal(sp.appendSystemPrompt, `${plain.appendSystemPrompt}\n\n내 지침`);
+  assert.deepEqual(sp.extraArgs, { chrome: null, verbose: null });
+  const eq = buildChatSession(withTiers(TIERS_DEFAULT, { extraArgs: '--append-system-prompt=내지침' }), { env });
+  assert.equal(eq.appendSystemPrompt, `${plain.appendSystemPrompt}\n\n내지침`);
+  assert.deepEqual(eq.extraArgs, { chrome: null }, 'append-system-prompt 키가 없다');
+  const cl = buildChatSession({ ...base, mode: 'claude', extraArgs: '--append-system-prompt "내 지침"' }, { env: { ...env, SSH_CONNECTION: 'c' } });
+  assert.equal(cl.appendSystemPrompt, '내 지침');
+  assert.equal(cl.extraArgs, undefined);
+  const none = buildChatSession({ ...base, mode: 'claude' }, { env });
+  assert.equal(none.appendSystemPrompt, null);
+  assert.equal(buildChatSession({ ...base, mode: 'glm' }, { env, key: 'zk' }).appendSystemPrompt, null);
+});
+
+test('시작기 --dry-run(분담): 배정표 인자와 GLM_TIERS가 보이고 키는 없다', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-tiers-'));
+  fs.mkdirSync(path.join(home, 'sessions'));
+  fs.writeFileSync(path.join(home, 'sessions', 'p9.json'), JSON.stringify({ ...base, id: 'p9', mode: 'split', path: home, tiers: TIERS_DEFAULT }));
+  const r = spawnSync(process.execPath, [SCRIPT, '--project', 'p9', '--home', home, '--dry-run'], { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{\n')));
+  assert.ok(j.args.includes('--append-system-prompt'));
+  assert.ok(j.args.some(a => a.startsWith('## 작업 배정표')));
+  assert.ok(j.env.GLM_TIERS.includes('glm-5.3-flash'));
+  assert.match(r.stdout, /1 단순 glm-5\.3-flash·low {2}2 일반 glm-5\.3·max {2}3 판단 sonnet {2}4 심층 opus/);
+});
+
+test('shellQuoteArg: .cmd 셸 경로 — 줄바꿈·따옴표·%는 한 줄로 접고, | & 는 큰따옴표 안에 둔다', () => {
+  assert.equal(shellQuoteArg('--model'), '--model');
+  assert.equal(shellQuoteArg('a b'), '"a b"');
+  const q = shellQuoteArg('줄1\n줄2\r\n"인용" 100% & | < > ^ !');
+  assert.ok(!/[\r\n]/.test(q), '줄바꿈 없음');
+  assert.ok(q.startsWith('"') && q.endsWith('"'));
+  assert.equal(q.slice(1, -1).includes('"'), false, '안쪽 큰따옴표 없음');
+  assert.ok(q.includes('줄1 ⏎ 줄2 ⏎ '));
+  assert.ok(!q.includes('%'), '% 는 cmd가 풀어 쓰므로 전각으로');
+  assert.ok(q.includes('& | < > ^ !'));
+  const big = shellQuoteArg(renderTierBrief(withTiers(TIERS_DEFAULT)));
+  assert.ok(!/[\r\n%]/.test(big) && !big.slice(1, -1).includes('"'), '실제 배정표도 안전하게 접힌다');
 });

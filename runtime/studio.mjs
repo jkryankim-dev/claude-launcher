@@ -4,7 +4,17 @@
  * 게임 개발 폴더의 조직도 원본 .studio/org.json 하나에서
  * Claude 서브에이전트(.claude/agents/<id>.md), GLM 역할 지침(.studio/roles/<id>.md),
  * 조직도 그림(.studio/ORG.md), 폴더 CLAUDE.md 구간을 만들거나 정리한다.
- *   node studio.mjs <ensure|sync|validate|show> [dir]
+ *   node studio.mjs <ensure|sync|validate|show> [dir] [--tiers <JSON>]
+ *
+ * org.json 역할 스키마(schema 1):
+ *   id, dept, name, when, reports_to, brief, duties[], outputs[], tools[] — 공통
+ *   tier      1~4 정수(선택). 역할이 속한 난이도 등급. 모델은 "작업 배정표"(tiers)가 정한다
+ *             (1 단순 · 2 일반 · 3 판단 · 4 심층). 문자열 "2"·0·5·2.5는 오류(정규화하지 않는다)
+ *   model     선택. 있으면 고정(pinned): tier와 배정표를 무시하고 이 모델을 쓴다. tier가 없으면 필수(옛 형식)
+ *   engine    claude|glm. tier가 없으면 필수(옛 형식). tier가 있으면 선택이며 "제약"이다:
+ *             배정표가 푼 모델의 engine이 다르면 다른 등급에서 맞는 모델을 찾는다(resolveRole 참고)
+ *   effort    선택. 고정(model 있음) 역할에서만 쓰인다. 등급 역할의 effort는 배정표가 정한다
+ * 옛 형식(tier 없음, engine+model)은 개편 전과 똑같이 동작하고 똑같은 산출물을 낸다.
  * 런처가 %APPDATA%\claude-launcher\runtime\ 에 설치·갱신한다. 의존성 없는 순수 Node ESM.
  */
 import fs from 'node:fs';
@@ -20,8 +30,68 @@ const CLAUDE_MODELS = new Set(['opus', 'sonnet', 'haiku', 'fable', 'inherit']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const fwd = p => p.split(path.sep).join('/');
 const readText = f => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
-const isGlm = r => r?.engine === 'glm';
+const engineOfModel = m => (/^glm/i.test(String(m ?? '')) ? 'glm' : 'claude');
 const oneLine = s => String(s ?? '').replace(/\s*\r?\n\s*/g, ' ').trim();
+
+/** 작업 배정표 기본값: 등급 → 모델·effort. 폴더별 설정으로 덮어쓴다 */
+export const TIER_DEFAULTS = Object.freeze({
+  t1: Object.freeze({ model: 'glm-5.3-flash', effort: 'low' }),
+  t2: Object.freeze({ model: 'glm-5.3', effort: 'max' }),
+  t3: Object.freeze({ model: 'sonnet', effort: '' }),
+  t4: Object.freeze({ model: 'opus', effort: '' }),
+});
+export const TIER_NAMES = Object.freeze({ 1: '단순', 2: '일반', 3: '판단', 4: '심층' });
+const isTier = n => Number.isInteger(n) && n >= 1 && n <= 4;
+const hasModel = r => r?.model != null && r.model !== '';
+
+/** 깨진 배정표를 방어적으로 정리한다: 등급이 빠졌거나 model이 비면 그 등급은 기본값, effort가 이상하면 '' */
+export function normalizeTiers(tiers) {
+  const out = {};
+  for (const k of ['t1', 't2', 't3', 't4']) {
+    const e = tiers && typeof tiers === 'object' ? tiers[k] : null;
+    if (e && typeof e === 'object' && typeof e.model === 'string' && e.model.trim()) {
+      out[k] = { model: e.model.trim(), effort: EFFORTS.has(e.effort) ? e.effort : '' };
+    } else out[k] = { ...TIER_DEFAULTS[k] };
+  }
+  return out;
+}
+
+/**
+ * 역할이 실제로 어떤 engine·model·effort로 일하는지 푼다.
+ *  - role.model이 있으면 고정(pinned): engine은 role.engine(없으면 모델 id로 판단), model·effort는 역할 값 그대로.
+ *  - 없으면 role.tier의 배정표 값. engine은 모델 id로 판단(glm으로 시작하면 glm).
+ *  - role.engine 제약이 풀린 engine과 다르면: 더 높은 등급으로 차례로 올라가며 engine이 맞는 첫 등급을 쓰고,
+ *    위에 없으면 낮은 쪽으로 내려가며 찾는다. 그래도 없으면 claude 제약은 model 'inherit'(메인 모델을 따름),
+ *    glm 제약은 glm-5.3·max. 바뀐 경우 note에 이유가 남는다(sync가 경고로 올린다).
+ *  - effort: 배정표 effort가 ''이면 ''(effort 없음).
+ *  - tier·model이 둘 다 없는 깨진 역할(validateOrg가 막는다)은 tier 2로 본다.
+ * mainModel은 inherit일 때 표시용으로만 쓰인다(산출물의 `model: inherit`은 그대로).
+ */
+export function resolveRole(role, tiers = TIER_DEFAULTS, { mainModel } = {}) {
+  const T = normalizeTiers(tiers);
+  const tier = isTier(role?.tier) ? role.tier : null;
+  if (hasModel(role)) {
+    return { engine: role.engine || engineOfModel(role.model), model: role.model, effort: role.effort || '', tier, pinned: true };
+  }
+  const base = tier ?? 2;
+  const cur = T['t' + base];
+  const curEngine = engineOfModel(cur.model);
+  const want = role?.engine === 'claude' || role?.engine === 'glm' ? role.engine : null;
+  if (!want || want === curEngine) return { engine: curEngine, model: cur.model, effort: cur.effort, tier, pinned: false };
+  const order = [];
+  for (let n = base + 1; n <= 4; n++) order.push(n);
+  for (let n = base - 1; n >= 1; n--) order.push(n);
+  for (const n of order) {
+    const e = T['t' + n];
+    if (engineOfModel(e.model) === want) {
+      return { engine: want, model: e.model, effort: e.effort, tier, pinned: false,
+        note: `engine ${want} 제약: 등급 ${base}(${cur.model})이 ${curEngine} 모델이라 등급 ${n}(${e.model})로 대체했습니다` };
+    }
+  }
+  const fb = want === 'claude' ? { model: 'inherit', effort: '' } : { model: 'glm-5.3', effort: 'max' };
+  return { engine: want, model: fb.model, effort: fb.effort, tier, pinned: false,
+    note: `engine ${want} 제약: 배정표에 ${want} 모델이 한 등급도 없어 ${fb.model}${want === 'claude' ? '(메인 모델을 따름)' : ''}로 대체했습니다${mainModel && want === 'claude' ? ` (메인: ${mainModel})` : ''}` };
+}
 
 /** 기본 조직도(옆의 studio-org.default.json)의 깊은 복사본 */
 export function defaultOrg() {
@@ -72,16 +142,25 @@ export function validateOrg(org) {
     if (typeof r.dept !== 'string' || !deptIds.has(r.dept)) errors.push(`${label}: dept ${JSON.stringify(r.dept ?? null)}가 departments에 없습니다`);
     if (typeof r.name !== 'string' || !r.name.trim()) errors.push(`${label}: name이 비어 있습니다`);
     if (typeof r.when !== 'string' || !r.when.trim()) errors.push(`${label}: when이 비어 있습니다`);
-    if (r.engine !== 'claude' && r.engine !== 'glm') errors.push(`${label}: engine은 claude 또는 glm이어야 합니다 (현재: ${JSON.stringify(r.engine ?? null)})`);
-    if (r.engine === 'claude') {
-      const m = r.model;
-      if (typeof m !== 'string' || !(CLAUDE_MODELS.has(m) || m.startsWith('claude-'))) {
-        errors.push(`${label}: claude 모델은 opus|sonnet|haiku|fable|inherit 또는 claude-로 시작하는 문자열이어야 합니다 (현재: ${JSON.stringify(m ?? null)})`);
+    const tierGiven = r.tier != null;
+    if (tierGiven && !isTier(r.tier)) errors.push(`${label}: tier는 1~4의 정수여야 합니다 (현재: ${JSON.stringify(r.tier)})`);
+    let eng = r.engine;
+    if (!tierGiven || r.engine != null) {
+      if (eng !== 'claude' && eng !== 'glm') errors.push(`${label}: engine은 claude 또는 glm이어야 합니다 (현재: ${JSON.stringify(r.engine ?? null)})`);
+    }
+    if (!tierGiven && r.model == null && r.engine == null) errors.push(`${label}: tier(1~4) 또는 model이 필요합니다`);
+    if (eng == null && hasModel(r)) eng = engineOfModel(r.model); // tier 없이 engine도 없는 경우는 위에서 이미 오류
+    if (!tierGiven || hasModel(r)) {
+      if (eng === 'claude') {
+        const m = r.model;
+        if (typeof m !== 'string' || !(CLAUDE_MODELS.has(m) || m.startsWith('claude-'))) {
+          errors.push(`${label}: claude 모델은 opus|sonnet|haiku|fable|inherit 또는 claude-로 시작하는 문자열이어야 합니다 (현재: ${JSON.stringify(m ?? null)})`);
+        }
+      } else if (eng === 'glm') {
+        const m = r.model;
+        if (typeof m !== 'string' || !m) errors.push(`${label}: glm 모델은 비어 있지 않은 문자열이어야 합니다 (현재: ${JSON.stringify(m ?? null)})`);
+        else if (m.startsWith('claude')) errors.push(`${label}: glm 역할의 모델 "${m}"은(는) claude로 시작할 수 없습니다`);
       }
-    } else if (r.engine === 'glm') {
-      const m = r.model;
-      if (typeof m !== 'string' || !m) errors.push(`${label}: glm 모델은 비어 있지 않은 문자열이어야 합니다 (현재: ${JSON.stringify(m ?? null)})`);
-      else if (m.startsWith('claude')) errors.push(`${label}: glm 역할의 모델 "${m}"은(는) claude로 시작할 수 없습니다`);
     }
     if (r.effort != null && !EFFORTS.has(r.effort)) errors.push(`${label}: effort는 low|medium|high|xhigh|max 중 하나여야 합니다 (현재: ${JSON.stringify(r.effort)})`);
   }
@@ -137,15 +216,19 @@ const childRoles = (org, id) => allRoles(org).filter(r => r.reports_to === id);
 const roleById = (org, id) => allRoles(org).find(r => r.id === id);
 const reportsLabel = (org, rt) => rt === 'director' ? '디렉터(메인 세션 — 사용자)'
   : rt ? `${rt} (${roleById(org, rt)?.name || '?'})` : '디렉터(미지정)';
-const modelLabel = r => [r.engine, r.model, r.effort].filter(Boolean).join(' · ');
+const ctxOf = c => ({ tiers: normalizeTiers(c?.tiers), mainModel: c?.mainModel });
+const resolveIn = (r, c) => resolveRole(r, c.tiers, c);
+const modelLabel = (r, c) => { const x = resolveIn(r, c); return [x.engine, x.model, x.effort].filter(Boolean).join(' · '); };
+const tierLabel = r => (hasModel(r) || !isTier(r.tier)) ? '고정' : `${r.tier} ${TIER_NAMES[r.tier]}`;
 
 /** .claude/agents/<id>.md 내용(머리말 + 표식 + 본문) */
-export function renderAgent(role, org) {
+export function renderAgent(role, org, ctx) {
+  const c = ctxOf(ctx);
   const dept = deptNameOf(org, role.dept);
   const out = ['---',
     `name: ${role.id}`,
     `description: ${yamlScalar(oneLine(`${dept} · ${role.name} — ${role.when}`))}`,
-    `model: ${role.model}`,
+    `model: ${resolveIn(role, c).model}`,
     '---',
     MARKER_LINE,
     '',
@@ -157,8 +240,9 @@ export function renderAgent(role, org) {
   const kids = childRoles(org, role.id);
   if (!kids.length) out.push('- 직속 하위 역할 없음');
   for (const k of kids) {
-    const tail = isGlm(k) ? ` — glm-delegate 명세 머리말에 \`persona: ${k.id}\`를 적어 맡긴다` : '';
-    out.push(`- ${k.id} (${k.name}, ${k.engine})${tail}`);
+    const ke = resolveIn(k, c).engine;
+    const tail = ke === 'glm' ? ` — glm-delegate 명세 머리말에 \`persona: ${k.id}\`를 적어 맡긴다` : '';
+    out.push(`- ${k.id} (${k.name}, ${ke})${tail}`);
   }
   if (Array.isArray(role.duties) && role.duties.length) { out.push('', '## 책임'); role.duties.forEach(d => out.push(`- ${d}`)); }
   if (Array.isArray(role.outputs) && role.outputs.length) { out.push('', '## 산출물'); role.outputs.forEach(o => out.push(`- ${o}`)); }
@@ -185,14 +269,15 @@ export function renderPersona(role, org) {
 }
 
 /** reports_to 기준 트리(형제는 org 순서). 사이클·미배치에도 멈추지 않게 placed로 막는다 */
-export function renderTreeLines(org) {
+export function renderTreeLines(org, ctx) {
+  const c = ctxOf(ctx);
   const roles = allRoles(org);
   const placed = new Set(), lines = [];
   const walk = (id, depth) => {
     for (const r of roles) {
       if (placed.has(r.id) || r.reports_to !== id) continue;
       placed.add(r.id);
-      lines.push(`${'  '.repeat(depth)}- ${r.name} \`${r.id}\` · ${isGlm(r) ? 'glm' : 'claude'}`);
+      lines.push(`${'  '.repeat(depth)}- ${r.name} \`${r.id}\` · ${resolveIn(r, c).engine}`);
       walk(r.id, depth + 1);
     }
   };
@@ -203,38 +288,44 @@ export function renderTreeLines(org) {
 }
 
 /** .studio/ORG.md 내용(트리 + 부서별 표) */
-export function renderOrgMd(org) {
+export function renderOrgMd(org, ctx) {
+  const c = ctxOf(ctx);
   const out = [MARKER_LINE, '',
     `# ${org?.name || '게임 스튜디오'} 조직도`, '',
     '> 이 파일은 생성물입니다. 직접 고치지 말고 `.studio/org.json`을 고친 뒤 `node studio.mjs sync`를 돌리세요.', '',
-    '## 조직 트리', '', ...renderTreeLines(org)];
+    '## 조직 트리', '', ...renderTreeLines(org, c)];
   for (const d of org?.departments || []) {
     out.push('', `## ${d?.name || '?'} (${d?.id})`, '');
     if (d?.mission) out.push(`미션: ${d.mission}`, '');
     const rs = allRoles(org).filter(r => r.dept === d.id);
     if (!rs.length) { out.push('(역할 없음)'); continue; }
-    out.push('| 역할 | engine · model · effort | 언제 |', '|---|---|---|');
-    for (const r of rs) out.push(`| ${r.name} \`${r.id}\` | ${modelLabel(r)} | ${oneLine(r.when)} |`);
+    out.push('| 역할 | 등급 | engine · model · effort | 언제 |', '|---|---|---|---|');
+    for (const r of rs) out.push(`| ${r.name} \`${r.id}\` | ${tierLabel(r)} | ${modelLabel(r, c)} | ${oneLine(r.when)} |`);
   }
   return out.join('\n') + '\n';
 }
 
-/** 폴더 CLAUDE.md에 들어갈 구간 본문(표식 제외). 디렉터(메인 세션)가 읽는 운영 규칙 */
-export function renderClaudeSection(org) {
+/**
+ * 폴더 CLAUDE.md에 들어갈 구간 본문(표식 제외). 배정 기준(누구에게 맡길지)은 세션의 작업 배정표가 정하므로
+ * 여기엔 쓰지 않고 역할 안내(등급·부르는 법·언제)만 둔다. 모델 이름도 쓰지 않는다(폴더 설정이 바뀔 때 흔들리지 않게).
+ * 다만 "부르는 법"(Agent/persona)은 배정표가 정한 engine에 따라 달라지므로 배정표가 바뀌면 이 표도 바뀐다.
+ */
+export function renderClaudeSection(org, ctx) {
+  const c = ctxOf(ctx);
   const out = ['## 게임 스튜디오 조직도 모드', '',
-    `이 폴더는 게임 스튜디오 조직도 모드다. 너(메인 세션)는 디렉터이고 사용자는 대표다. 조직도 원본은 \`.studio/org.json\`, 조직도 그림은 \`.studio/ORG.md\`다.${org?.director?.note ? ` 디렉터 노트: ${oneLine(org.director.note)}` : ''}`, '',
-    '일 나누기(보고 라인을 따른다):',
-    '- Claude 역할: Agent 도구에 `subagent_type: <id>`로 부른다.',
-    '- GLM 역할: glm-delegate 스킬로 맡긴다. 명세 머리말에 `persona: <id>`를 적으면 조직도의 모델·effort가 기본으로 쓰인다.',
-    '- 부서장(Claude 역할)이 방향·명세·리뷰를 맡고, 그 아래 GLM 역할이 실행을 맡는다.', '',
-    '| 부서 | id | 이름 | engine · model | 언제 |', '|---|---|---|---|---|'];
+    `이 폴더에는 게임 스튜디오 조직도가 있다. 너(메인 세션)는 디렉터이고 사용자는 대표다. 조직도 원본은 \`.studio/org.json\`, 조직도 그림은 \`.studio/ORG.md\`다.${org?.director?.note ? ` 디렉터 노트: ${oneLine(org.director.note)}` : ''}`, '',
+    '누구에게 맡길지(등급)는 세션의 "작업 배정표"가 정한다. 조직도는 그 일을 어떤 역할의 지침으로 할지를 정한다. 등급을 정한 뒤 그 일에 맞는 역할이 있으면 역할로 부른다. 맞는 역할이 없으면 역할 없이 배정표대로 맡긴다.', '',
+    '역할 부르는 법:',
+    '- Claude 역할(표의 Agent): Agent 도구에 `subagent_type: <id>`로 부른다.',
+    '- GLM 역할(표의 persona): glm-delegate 스킬 명세 머리말에 `persona: <id>`를 적는다.', '',
+    '| 부서 | id | 이름 | 등급 | 부르는 법 | 언제 |', '|---|---|---|---|---|---|'];
   for (const r of allRoles(org)) {
-    out.push(`| ${deptNameOf(org, r.dept)} | ${r.id} | ${r.name} | ${[r.engine, r.model].filter(Boolean).join(' · ')} | ${oneLine(r.when)} |`);
+    out.push(`| ${deptNameOf(org, r.dept)} | ${r.id} | ${r.name} | ${tierLabel(r)} | ${resolveIn(r, c).engine === 'glm' ? 'persona' : 'Agent'} | ${oneLine(r.when)} |`);
   }
   out.push('',
     '## 조직 확장 절차', '',
-    '사용자 승인 없이 역할을 늘리거나 모델을 올리지 않는다.',
-    '1. 사용자와 의논해 필요한 역할·부서를 정한다(왜 필요한지, 어느 엔진·모델이 맞는지 — 판단이 필요한 일은 claude, 양이 많은 실행은 glm).',
+    '사용자 승인 없이 역할을 늘리거나 등급을 올리지 않는다.',
+    '1. 사용자와 의논해 필요한 역할·부서를 정한다(왜 필요한지, 어느 등급(tier)이 맞는지 — 판단이 필요한 일은 높은 등급, 양이 많은 실행은 낮은 등급).',
     '2. `.studio/org.json`을 고친다.',
     '3. `node "$STUDIO_TOOL" sync`를 돌린다(PowerShell은 `node $env:STUDIO_TOOL sync`).',
     '4. 새 Claude 역할은 다음 세션부터 Agent 목록에 보인다고 사용자에게 알린다.', '',
@@ -411,7 +502,8 @@ const PROMPTS_README_TPL = `# .studio/prompts/ — 생성 프롬프트 기록
 `;
 
 /** org.json으로 생성물을 만들거나 정리한다. errors가 있으면 아무것도 쓰지 않고 던진다 */
-export function syncStudio(dir) {
+export function syncStudio(dir, opts = {}) {
+  const ctx = ctxOf(opts);
   const root = path.resolve(dir || process.cwd());
   const org = loadOrg(root);
   const { errors, warnings } = validateOrg(org);
@@ -426,10 +518,18 @@ export function syncStudio(dir) {
   };
 
   // 생성물 대상: glm 역할 → .studio/roles/<id>.md, claude 역할 → .claude/agents/<id>.md, ORG.md, CLAUDE.md 구간
-  const targets = allRoles(org).map(r => isGlm(r)
+  const resolved = new Map(allRoles(org).map(r => [r.id, resolveIn(r, ctx)]));
+  for (const r of allRoles(org)) {
+    const x = resolved.get(r.id);
+    if (x.note) warnings.push(`역할 "${r.id}": ${x.note}`);
+    if (x.engine === 'glm' && r.engine !== 'glm' && Array.isArray(r.tools) && r.tools.includes('higgsfield')) {
+      warnings.push(`역할 "${r.id}": 배정표상 glm 작업자인데 tools에 higgsfield가 있습니다(GLM 작업자는 생성 도구를 직접 호출할 수 없습니다). engine: "claude" 제약을 두세요`);
+    }
+  }
+  const targets = allRoles(org).map(r => resolved.get(r.id).engine === 'glm'
     ? { file: path.join(root, '.studio', 'roles', `${r.id}.md`), content: renderPersona(r, org) }
-    : { file: path.join(root, '.claude', 'agents', `${r.id}.md`), content: renderAgent(r, org) });
-  targets.push({ file: path.join(root, '.studio', 'ORG.md'), content: renderOrgMd(org) });
+    : { file: path.join(root, '.claude', 'agents', `${r.id}.md`), content: renderAgent(r, org, ctx) });
+  targets.push({ file: path.join(root, '.studio', 'ORG.md'), content: renderOrgMd(org, ctx) });
 
   // 덮어쓰기 규칙: 표식 없는 기존 파일은 사용자 작성이므로 kept + 경고. 내용이 같으면 쓰지 않는다
   for (const t of targets) {
@@ -447,12 +547,18 @@ export function syncStudio(dir) {
   // CLAUDE.md는 구간만 교체(구간 밖 보존). 구간이 없으면 끝에 추가
   const claudeMd = path.join(root, 'CLAUDE.md');
   const curMd = readText(claudeMd);
-  const nextMd = applySection(curMd ?? '', renderClaudeSection(org));
+  const nextMd = applySection(curMd ?? '', renderClaudeSection(org, ctx));
   if (curMd !== nextMd) { writeAtomic(claudeMd, nextMd); written.push(rel(claudeMd)); }
 
   // 정리 규칙: 표식 있는 생성물 중 현재 조직에 없는 역할(다른 engine 포함)의 파일만 삭제
-  const expected = new Set(allRoles(org).map(r => isGlm(r)
+  const expected = new Set(allRoles(org).map(r => resolved.get(r.id).engine === 'glm'
     ? `.studio/roles/${r.id}.md` : `.claude/agents/${r.id}.md`));
+  // engine이 뒤집혀 반대쪽에 남은 사용자 작성 파일(표식 없음)은 지우지 않고 경고만 한다
+  for (const r of allRoles(org)) {
+    const stale = resolved.get(r.id).engine === 'glm' ? `.claude/agents/${r.id}.md` : `.studio/roles/${r.id}.md`;
+    const cur = readText(path.join(root, ...stale.split('/')));
+    if (cur !== null && !cur.includes(MARK)) warnings.push(`"${stale}": 역할 "${r.id}"는 이제 ${resolved.get(r.id).engine === 'glm' ? 'glm(persona)' : 'claude(Agent)'}인데 사용자가 작성한 옛 파일이 남아 있습니다(${MARK} 표식 없어 지우지 않음). 필요 없으면 직접 지우세요`);
+  }
   for (const seg of [['.claude', 'agents'], ['.studio', 'roles']]) {
     let entries = [];
     try { entries = fs.readdirSync(path.join(root, ...seg), { withFileTypes: true }); } catch { /* 폴더 없음 */ }
@@ -469,7 +575,7 @@ export function syncStudio(dir) {
 }
 
 /** 최초 시딩: org.json·프롬프트 템플릿이 없으면 기본값으로 쓰고 sync한다. org가 깨져 있어도 던지지 않는다(세션 시작을 막지 않음) */
-export function ensureStudio(dir) {
+export function ensureStudio(dir, opts = {}) {
   const root = path.resolve(dir || process.cwd());
   const studioDir = path.join(root, '.studio');
   let seeded = false;
@@ -482,19 +588,41 @@ export function ensureStudio(dir) {
     const f = path.join(studioDir, 'prompts', name);
     if (readText(f) === null) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, tpl); }
   }
-  try { return { seeded, ...syncStudio(root) }; }
+  try { return { seeded, ...syncStudio(root, opts) }; }
   catch (e) { return { seeded, written: [], removed: [], kept: [], warnings: [String(e?.message || e)] }; }
 }
 
-const USAGE = `사용법: node studio.mjs <ensure|sync|validate|show> [dir]
+/** argv에서 --tiers <JSON>(또는 --tiers=<JSON>)을 뽑아낸다. 값이 없거나 JSON이 깨졌으면 한국어 오류를 던진다 */
+export function parseCliArgs(argv) {
+  const rest = [];
+  let tiers;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--tiers' || a.startsWith('--tiers=')) {
+      const raw = a === '--tiers' ? argv[++i] : a.slice('--tiers='.length);
+      if (raw === undefined || raw === '') throw new Error('--tiers 뒤에 JSON 값이 필요합니다 (예: --tiers \'{"t3":{"model":"glm-5.3","effort":"max"}}\')');
+      let v;
+      try { v = JSON.parse(raw); }
+      catch (e) { throw new Error(`--tiers 값이 올바른 JSON이 아닙니다: ${e.message}`); }
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('--tiers는 {"t1":{"model":"…","effort":"…"},"t2":…} 형태의 JSON 객체여야 합니다');
+      tiers = v;
+    } else rest.push(a);
+  }
+  return { args: rest, tiers };
+}
+
+const USAGE = `사용법: node studio.mjs <ensure|sync|validate|show> [dir] [--tiers <JSON>]
   ensure    조직도·프롬프트 템플릿이 없으면 기본값으로 만들고 sync한다
   sync      .studio/org.json으로 생성물을 만들거나 정리한다
   validate  조직도를 검증한다(오류·경고 출력)
   show      조직도 트리를 표준 출력으로 보여 준다
-  dir       대상 폴더(기본: 현재 폴더)`;
+  dir       대상 폴더(기본: 현재 폴더)
+  --tiers   작업 배정표 JSON {"t1":{"model","effort"},…,"t4":…}. 없거나 빠진 등급은 기본값
+            (t1 glm-5.3-flash·low, t2 glm-5.3·max, t3 sonnet, t4 opus)`;
 
-function main(argv) {
+function main(rawArgv) {
   const out = s => process.stdout.write(s + '\n');
+  const { args: argv, tiers } = parseCliArgs(rawArgv);
   const cmd = argv[0];
   if (!cmd || cmd === '--help' || cmd === '-h') { out(USAGE); return; }
   const dir = argv[1] || process.cwd();
@@ -506,9 +634,9 @@ function main(argv) {
     else out(`✓ 오류 없음${warnings.length ? ` (경고 ${warnings.length}건)` : ''}`);
     return;
   }
-  if (cmd === 'show') { out(renderTreeLines(loadOrg(dir)).join('\n')); return; }
+  if (cmd === 'show') { out(renderTreeLines(loadOrg(dir), { tiers }).join('\n')); return; }
   if (cmd === 'ensure' || cmd === 'sync') {
-    const r = cmd === 'ensure' ? ensureStudio(dir) : syncStudio(dir);
+    const r = cmd === 'ensure' ? ensureStudio(dir, { tiers }) : syncStudio(dir, { tiers });
     out(`${cmd === 'ensure' && r.seeded ? '✓ .studio/org.json을 기본 조직도로 새로 만들었습니다' : '✓ 완료'} — ${dir}`);
     const list = (label, items) => { if (items.length) { out(`${label} ${items.length}건:`); items.forEach(p => out(`  - ${p}`)); } };
     list('쓴 파일', r.written);

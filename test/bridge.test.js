@@ -370,3 +370,49 @@ test('bridge 결과 전반에 평문 키가 없다', async () => {
   ];
   for (const r of results) assert.ok(!JSON.stringify(r).includes(KEY), `평문 키 유출: ${JSON.stringify(r).slice(0, 80)}`);
 });
+
+test('chatOpen(분담): 배정표가 appendSystemPrompt로, ensureStudio에 { tiers, mainModel }이 전달된다', async () => {
+  await getMods();
+  const mods = await getMods();
+  const proj = tmp();
+  const seen = [];
+  const getStudio = async () => ({
+    ensureStudio: (dir, opts) => { seen.push([dir, opts]); return { seeded: false, warnings: [] }; },
+    validateOrg: mods.studio.validateOrg,
+  });
+  const tiers = {
+    t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  };
+  const projects = [P({ id: 'sp1', path: proj, tiers, ext: { studio: true }, extraArgs: '--append-system-prompt "내 지침"' })];
+  const { deps, chatHost } = makeDeps({ projects, getStudio });
+  const b = createBridge(deps);
+  assert.equal((await b.chatOpen({ projectId: 'sp1' })).ok, true);
+  assert.deepEqual(seen, [[proj, { tiers, mainModel: 'fable' }]]);
+  const o = chatHost.calls.open[0];
+  assert.ok(o.appendSystemPrompt.startsWith('## 작업 배정표 (이 세션)'));
+  assert.ok(o.appendSystemPrompt.endsWith('\n\n내 지침'), '사용자 append는 뒤에 합쳐진다');
+  assert.ok(!o.extraArgs || !('append-system-prompt' in o.extraArgs), 'extraArgs에 중복으로 넣지 않는다');
+  assert.equal(o.env.GLM_DELEGATE, 'on');
+  assert.ok(JSON.parse(o.env.GLM_TIERS)['3'].claude === 'sonnet');
+  assert.ok(!JSON.stringify(o).includes(KEY.replace('zk-', 'NOPE')), '배정표에 비밀값 없음');
+});
+
+test('chatOpen: claude 모드는 배정표 없음, 분담이 아니면 조직도를 심지 않고 안내 경고', async () => {
+  await getMods();
+  const mods = await getMods();
+  const proj = tmp();
+  const ensured = [];
+  const getStudio = async () => ({ ensureStudio: dir => { ensured.push(dir); return { seeded: false, warnings: [] }; }, validateOrg: mods.studio.validateOrg });
+  const warns = [];
+  const projects = [P({ id: 'cl1', path: proj, mode: 'claude', ext: { studio: true } })];
+  const { deps, chatHost } = makeDeps({ projects, getStudio, warn: m => warns.push(m) });
+  const b = createBridge(deps);
+  assert.equal((await b.chatOpen({ projectId: 'cl1' })).ok, true);
+  assert.deepEqual(ensured, [], 'ensureStudio를 부르지 않는다');
+  assert.ok(warns.includes('조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.'), JSON.stringify(warns));
+  const o = chatHost.calls.open[0];
+  assert.equal(o.appendSystemPrompt, undefined);
+  assert.equal(o.env.STUDIO_ORG, undefined);
+  assert.equal(o.env.GLM_TIERS, undefined);
+});

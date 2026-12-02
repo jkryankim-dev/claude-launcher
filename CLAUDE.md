@@ -6,6 +6,7 @@ Windows용 Electron 앱. 폴더별 모델·effort로 Claude Code를 연다. 메�
 - `src/main.js` Electron 메인(IPC, 업데이트), `src/preload.js` 렌더러용 좁은 API
 - `src/renderer/` 빌드 도구 없는 HTML/CSS/JS. `terminal.js`는 런처 안 터미널(xterm.js 탭)
 - `src/core/ptyhost.js` 런처 안 터미널의 의사 터미널 세션 관리(@lydell/node-pty = 미리 빌드된 node-pty, 컴파일 불필요)
+- `src/core/tiers.js` 난이도 등급 배정표(t1–t4 기본값·프리셋·정규화). 모델 id가 `glm`으로 시작하면 z.ai 작업자(glm-delegate의 `tier:` 명세), 아니면 Claude 하위 모델(Agent 도구). 분담 세션에서 start-session이 `renderTierBrief`로 배정표를 `--append-system-prompt`(채팅은 SDK `systemPrompt.append`)에 넣고 `GLM_TIERS` 환경변수로 glm-run에 알린다. `worker`는 GLM만(비상구) 모드 전용
 - `src/core/remote.js` 원격(SSH) 프로젝트의 ssh 인자·payload·원격 준비(prepareOpen)
 - `runtime/remote-apply.cjs` 원격 node가 표준 입력으로 받아 실행하는 설치·점검 스크립트(의존성 없는 단일 파일)
 - asar를 끈 이유: node-pty의 워커 스크립트·보조 실행 파일을 실제 파일 경로로 두기 위해. `build/installer.nsh`는 예전 버전의 app.asar를 지운다

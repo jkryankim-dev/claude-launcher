@@ -430,3 +430,21 @@ test('checkRemote/listRemote: 파일 없이 checkPath·listPath만, 결과 그�
   assert.equal(p2.checkPath, null);
   assert.equal(p2.listPath, 'C:\\dev');
 });
+
+test('prepareOpen: 세션 payload에 tiers가 실리고, GLM 등급이 없는 분담 세션은 키 없이 열린다', async () => {
+  const D = {
+    t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  };
+  const f = fakeSpawn(r => { r.child.stdout.emit('data', Buffer.from(okLine())); r.child.emit('close', 0); });
+  await remote.prepareOpen({ ...RPROJ, tiers: D }, { res: resFixture(null), key: KEY, ssh: 'ssh', spawn: f.spawn });
+  const p = payloadOf(f.calls[0]);
+  assert.deepEqual(p.session.tiers, D);
+  assert.equal(p.key, KEY);
+  const allClaude = { t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' } };
+  const f2 = fakeSpawn(r => { r.child.stdout.emit('data', Buffer.from(okLine())); r.child.emit('close', 0); });
+  await remote.prepareOpen({ ...RPROJ, tiers: allClaude }, { res: resFixture(null), ssh: 'ssh', spawn: f2.spawn });
+  const p2 = payloadOf(f2.calls[0]);
+  assert.deepEqual(p2.session.tiers, allClaude);
+  assert.equal(p2.key, null, 'GLM 등급이 없으면 키를 보내지 않는다');
+});

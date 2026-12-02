@@ -12,10 +12,16 @@ const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const isSessionId = v => typeof v === 'string' && SESSION_ID_RE.test(v);
 
 function clean(s) { return String(s).replace(/[;"\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); }
+/** 분담 세션 제목에 보일 작업자 모델: 배정표의 2등급(GLM이면) → 1등급(GLM이면) → 옛 worker */
+function splitWorkerModel(p) {
+  const t = p.tiers;
+  for (const id of ['t2', 't1']) if (t && t[id] && /^glm/i.test(String(t[id].model || ''))) return t[id].model;
+  return p.worker.model;
+}
 function sessionTitle(p) {
   const base = p.mode === 'glm' ? `${p.name} · ${p.worker.model}/${p.worker.effort}`
     : p.mode === 'claude' ? `${p.name} · ${p.main.model}/${p.main.effort}`
-      : `${p.name} · ${p.main.model}/${p.main.effort} + ${p.worker.model}`;
+      : `${p.name} · ${p.main.model}/${p.main.effort} + ${splitWorkerModel(p)}`;
   return p.remote ? `${p.remote.host} · ${base}` : base;
 }
 function paneArgs(p, ctx) {

@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const remote = require('./remote');
+const tiers = require('./tiers');
 
 const MODES = ['split', 'claude', 'glm'];
 const OPEN_WITH = ['inapp', 'tab', 'window', 'vscode', 'chat'];
-const DEFAULTS = { mode: 'split', main: { model: 'fable', effort: 'medium' }, worker: { model: 'glm-5.3', effort: 'max' }, openWith: 'inapp', extraArgs: '', ext: { studio: false } };
+const DEFAULTS = { mode: 'split', main: { model: 'fable', effort: 'medium' }, worker: { model: 'glm-5.3', effort: 'max' }, tiers: tiers.TIER_DEFAULTS, openWith: 'inapp', extraArgs: '', ext: { studio: false } };
 const SETTINGS = { autoUpdate: true, terminal: 'wt', keepShell: true, claudeMd: true, githubToken: '', catalogUrl: '', zaiBaseUrl: 'https://api.z.ai/api/anthropic', glmConfigDir: '' };
 
 const str = (v, d) => (typeof v === 'string' && v.trim() ? v.trim() : d);
@@ -20,12 +21,17 @@ function writeJSON(f, o) {
   const s = JSON.stringify(o, null, 2);
   try { fs.writeFileSync(f + '.tmp', s); fs.renameSync(f + '.tmp', f); } catch { fs.writeFileSync(f, s); }
 }
-function profile(x, base) {
+// worker는 이제 "GLM만(비상구) 모드"의 모델이다. 분담 모드의 작업자 모델은 tiers(등급 배정표)가 정한다.
+// legacy=true(파일에서 읽을 때): tiers 없는 옛 형식이면 worker(GLM)를 t2로 옮겨 사용자가 고른 모델을 잃지 않게 한다.
+// legacy=false(updateProject): tiers가 안 온 갱신은 기존 등급을 그대로 둔다.
+function profile(x, base, legacy = true) {
   x = x && typeof x === 'object' ? x : {};
+  const hasTiers = x.tiers && typeof x.tiers === 'object' && !Array.isArray(x.tiers);
   return {
     mode: MODES.includes(x.mode) ? x.mode : base.mode,
     main: { model: str(x.main?.model, base.main.model), effort: str(x.main?.effort, base.main.effort) },
     worker: { model: str(x.worker?.model, base.worker.model), effort: str(x.worker?.effort, base.worker.effort) },
+    tiers: tiers.normalizeTiers(x.tiers, base.tiers, !hasTiers && legacy && x.worker && typeof x.worker === 'object' ? x.worker : null),
     openWith: OPEN_WITH.includes(x.openWith) ? x.openWith : base.openWith,
     extraArgs: typeof x.extraArgs === 'string' ? x.extraArgs.trim() : base.extraArgs,
     ext: { studio: typeof x.ext?.studio === 'boolean' ? x.ext.studio : base.ext.studio }, // 모르는 ext 키는 버린다
@@ -107,7 +113,7 @@ function updateProject(c, p) {
       if (cp) nextPath = cp;
     }
   } // 로컬 프로젝트에 remote를 붙이거나 원격에서 떼는 변경은 무시한다.
-  const next = { id: cur.id, name: str(p.name, cur.name), path: nextPath, ...profile(p, cur) };
+  const next = { id: cur.id, name: str(p.name, cur.name), path: nextPath, ...profile(p, cur, false) };
   if (r) next.remote = r;
   c.projects[i] = next;
   return next;

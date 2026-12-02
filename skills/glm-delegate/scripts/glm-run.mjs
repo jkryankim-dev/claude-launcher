@@ -70,11 +70,12 @@ const HELP = `GLM 작업자 런처 — 메인 세션(설계·리뷰) → GLM(반
   node glm-run.mjs --rollback [runId|latest] [--force]    그 실행이 바꾼 파일만 되돌리기
   node glm-run.mjs --check                                설치·연결 점검
 
-명세 머리말(선택): title, role(edit|scan), model(glm-5.3|flash|…), effort(low|high|max|off),
+명세 머리말(선택): title, role(edit|scan), tier(1–4 — 작업 배정표 등급, 모델·effort를 정한다), model(glm-5.3|flash|…), effort(low|high|max|off),
   max_turns, timeout(분), scope(수정 허용 글롭, !제외), verify(검증 명령), allow_bash, report_lines,
   persona(조직도 역할 id 또는 지침 파일 경로 — .studio/roles/<id>.md 지침을 프롬프트에 넣고
   .studio/org.json의 model·effort를 기본값으로 쓴다)
-환경변수: GLM_MODEL, GLM_FAST_MODEL, GLM_EFFORT, GLM_MAX_TURNS, GLM_TIMEOUT_MIN, GLM_BASE_URL,
+모델·effort 우선순위: 명령줄 > 명세 model/effort > 명세 tier > persona 역할 model/effort > 역할 tier > 환경(GLM_MODEL·GLM_EFFORT) > 기본
+환경변수: GLM_MODEL, GLM_FAST_MODEL, GLM_EFFORT, GLM_TIERS(등급 배정 JSON), GLM_MAX_TURNS, GLM_TIMEOUT_MIN, GLM_BASE_URL,
   GLM_CONFIG_DIR, GLM_CLAUDE_BIN, GLM_VERIFY_SHELL, GLM_PLAN(lite|pro|max), GLM_WORKER_ENV_<이름>
 z.ai 키: ZAI_API_KEY 환경변수, 없으면 Claude 런처 설정에 저장한 키를 자동으로 사용`;
 
@@ -244,7 +245,7 @@ function resolveRun(ctx, sel, pred) {
 }
 
 // ───────── 명세 파서 (간이 YAML 머리말) ─────────
-const SPEC_KEYS = new Set(['title', 'role', 'model', 'effort', 'max_turns', 'timeout', 'scope', 'allow_bash', 'verify', 'report_lines', 'persona']);
+const SPEC_KEYS = new Set(['title', 'role', 'model', 'effort', 'max_turns', 'timeout', 'scope', 'allow_bash', 'verify', 'report_lines', 'persona', 'tier']);
 const KEY_ALIAS = { maxturns: 'max_turns', allowbash: 'allow_bash', reportlines: 'report_lines' };
 function unquote(s) {
   s = String(s).trim();
@@ -298,13 +299,45 @@ function parseSpec(file) {
     }
   }
   for (const k of ['scope', 'allow_bash', 'verify']) if (fm[k] != null && !Array.isArray(fm[k])) fm[k] = [fm[k]];
-  for (const k of ['title', 'role', 'model', 'effort', 'max_turns', 'timeout', 'report_lines', 'persona']) if (Array.isArray(fm[k])) fm[k] = fm[k][0] ?? '';
+  for (const k of ['title', 'role', 'model', 'effort', 'max_turns', 'timeout', 'report_lines', 'persona', 'tier']) if (Array.isArray(fm[k])) fm[k] = fm[k][0] ?? '';
   body = body.trim();
   if (!body) die(`❌ 명세 본문이 비었습니다: ${file}`);
   const h1 = /^#\s+(.+)$/m.exec(body);
   const title = String(fm.title || (h1 && h1[1]) || path.basename(file, path.extname(file))).trim();
   return { raw, fm, body, title, warnings };
 }
+
+// ───────── 등급(tier) — 작업 배정표 ─────────
+/** 명세 tier 값 → 1–4. 숫자·t2·"2" 허용, 비어 있으면 null, 그 밖은 오류로 중단 */
+function parseTier(v) {
+  const t = String(v ?? '').trim();
+  if (!t) return null;
+  const m = /^t?([1-4])$/i.exec(t);
+  if (!m) die(`❌ tier는 1–4(또는 t1–t4)여야 합니다: ${t}`);
+  return Number(m[1]);
+}
+/** 런처가 세션에 넣은 GLM_TIERS(JSON 객체) 또는 null(없음·깨짐) */
+function tiersFromEnv() {
+  const raw = E.GLM_TIERS;
+  if (!raw) return null;
+  try { const o = JSON.parse(raw); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; }
+}
+/** 등급 → { model, effort } | { claude } . 배정을 모르면(런처 밖) 1등급 flash·low, 2등급 기본 모델, 3·4등급은 기본 모델·max + warn */
+function resolveTier(n) {
+  const e = (tiersFromEnv() || {})[String(n)];
+  if (e && typeof e === 'object') {
+    if (typeof e.claude === 'string' && e.claude.trim()) return { claude: e.claude.trim() };
+    if (typeof e.model === 'string' && e.model.trim()) {
+      const ef = typeof e.effort === 'string' ? e.effort.trim().toLowerCase() : '';
+      return { model: e.model.trim(), effort: EFFORTS.includes(ef) ? ef : '' };
+    }
+  }
+  if (n === 1) return { model: CFG.fastModel, effort: 'low' };
+  if (n === 2) return { model: CFG.model, effort: '' };
+  return { model: CFG.model, effort: 'max', warn: `${n}등급 배정을 알 수 없어(런처 밖 실행) 기본 작업자 모델 ${CFG.model}·max로 실행합니다. 3·4등급은 보통 Agent 도구로 맡깁니다.` };
+}
+const claudeLikeModel = m => /haiku|sonnet|opus|fable|claude/i.test(String(m || '')) && !/^glm/i.test(String(m || '').trim());
+const first = (...vals) => { for (const v of vals) if (v != null && String(v).trim() !== '') return v; return undefined; };
 
 // ───────── 조직도 persona — .studio/roles/<id>.md 지침 + org.json 기본값 ─────────
 const PERSONA_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
@@ -349,23 +382,33 @@ function resolvePersona(v, ctx) {
     const rel = `.studio/roles/${s}.md`;
     const text = loadRoleText(path.join(ctx.root, rel), rel, warnings);
     if (text == null) warnings.push(`역할 지침 파일 없음: ${rel} — studio sync를 돌렸는지 확인`);
-    let orgModel = null, orgEffort = null;
-    if (org.role && String(org.role.engine || '').toLowerCase() === 'claude') {
+    let orgModel = null, orgEffort = null, tierModel = null, tierEffort = null, tier = null;
+    // 역할의 model이 없고 tier(1–4 정수)가 있으면 배정표로 푼다. engine이 없으면 풀린 모델로 Claude 여부를 판단한다.
+    const roleModelRaw = org.role && org.role.model != null ? String(org.role.model).trim() : '';
+    const roleTier = org.role && Number.isInteger(org.role.tier) && org.role.tier >= 1 && org.role.tier <= 4 ? org.role.tier : null;
+    const rt = !roleModelRaw && roleTier ? resolveTier(roleTier) : null;
+    const engine = org.role ? String(org.role.engine || '').toLowerCase() : '';
+    const isClaudeRole = !!org.role && (engine === 'claude' || (!engine && (rt ? !!rt.claude : claudeLikeModel(roleModelRaw))));
+    if (isClaudeRole) {
       warnings.push(`${s}는 Claude 역할이다. Agent 도구로 불러야 한다 — 조직도의 모델은 무시한다.`);
     } else if (org.role) {
-      const rm = org.role.model == null ? '' : String(org.role.model).trim();
+      const rm = roleModelRaw;
+      if (rt && !rm) {
+        tier = roleTier; tierModel = rt.model; tierEffort = rt.effort || null;
+        if (rt.warn) warnings.push(rt.warn);
+      }
       if (rm) orgModel = rm;
       const re = org.role.effort == null ? '' : String(org.role.effort).trim().toLowerCase();
       if (re && EFFORTS.includes(re)) orgEffort = re;
       else if (re) warnings.push(`조직도 ${s}의 effort 값 오류(무시): ${org.role.effort}`);
     }
-    return { label: s, text: text || null, warnings, orgModel, orgEffort };
+    return { label: s, text: text || null, warnings, orgModel, orgEffort, tierModel, tierEffort, tier };
   }
   const rel = toRel(ctx.root, path.resolve(ctx.root, s));
   if (rel == null) die(`❌ persona 경로가 저장소 루트를 벗어납니다: ${s}`);
   const text = loadRoleText(path.join(ctx.root, rel), rel, warnings);
   if (text == null) die(`❌ persona 지침 파일을 읽을 수 없습니다: ${rel}`);
-  return { label: rel, text, warnings, orgModel: null, orgEffort: null };
+  return { label: rel, text, warnings, orgModel: null, orgEffort: null, tierModel: null, tierEffort: null, tier: null };
 }
 function personaBlock(p) {
   return ['[역할 지침]',
@@ -919,7 +962,7 @@ function buildSummary(m, report) {
   const verFail = m.verify && !m.verify.ok;
   const head = m.status === 'done' ? (verFail ? '⚠ 완료 · 검증 실패' : '✅ 완료') : STATUS_LABEL[m.status] || m.status;
   const dur = Date.parse(m.endedAt) - Date.parse(m.startedAt);
-  L.push(`[GLM] ${head} · ${m.id} · ${m.initModel || m.cfg.model} · ${m.turns ?? 0}턴 · ${fmtDur(dur)}`);
+  L.push(`[GLM] ${head} · ${m.id} · ${m.cfg?.tier ? `${m.cfg.tier}등급 · ` : ''}${m.initModel || m.cfg.model}${m.cfg?.tier && m.cfg.effort ? ` · effort ${m.cfg.effort}` : ''} · ${m.turns ?? 0}턴 · ${fmtDur(dur)}`);
   L.push(`작업: ${m.title}${m.parent ? ` (이어서: ${m.parent})` : ''}${m.cfg?.persona ? ` · 역할 ${m.cfg.persona}` : ''}`);
   if (m.cause) L.push(`원인: ${m.cause}`);
   if (m.cfg.role === 'scan' && files.length) L.push(`⚠ 조사 작업인데 파일 ${files.length}개가 바뀌었습니다 → 되돌리기 권장`);
@@ -985,8 +1028,16 @@ async function cmdRun(specPath, o, parent = null) {
   const role = String(fm.role || base.role || 'edit').toLowerCase();
   if (!['edit', 'scan'].includes(role)) die(`❌ role은 edit 또는 scan 이어야 합니다: ${role}`);
   const persona = resolvePersona(fm.persona || base.persona || '', ctx);
-  const model = resolveModel(o.model || fm.model || persona?.orgModel || base.model);
-  const effort = String(o.effort || fm.effort || persona?.orgEffort || base.effort || CFG.effort).toLowerCase();
+  // 모델·effort는 각각 따로 사다리를 탄다: 명령줄 > 명세 model/effort > 명세 tier > (이어서: 부모가 정한 등급 결과)
+  // > persona 역할 고정값 > 역할 tier > 부모 값 > 세션 환경/기본(CFG)
+  const specTier = parseTier(fm.tier);
+  const tierN = specTier ?? (parent && base.tier != null ? base.tier : null);
+  const tr = tierN ? resolveTier(tierN) : null;
+  if (tr && tr.claude) die(`❌ ${tierN}등급은 Claude 하위 모델(${tr.claude}) 배정입니다 — glm-delegate가 아니라 Agent 도구(model: ${tr.claude})로 맡기세요.`);
+  const pinned = parent && base.tier != null && specTier == null; // 부모가 등급으로 정한 값은 역할보다 앞선다
+  const model = resolveModel(first(o.model, fm.model, tr?.model, pinned ? base.model : null, persona?.orgModel, persona?.tierModel, base.model, CFG.model));
+  const effort = String(first(o.effort, fm.effort, tr?.effort, pinned ? base.effort : null, persona?.orgEffort, persona?.tierEffort, base.effort, CFG.effort)).toLowerCase();
+  const tier = tierN ?? persona?.tier ?? null;
   if (!EFFORTS.includes(effort)) die(`❌ effort 값 오류: ${effort} (${EFFORTS.join('|')})`);
   const maxTurns = posInt(o.maxTurns ?? fm.max_turns ?? base.maxTurns, CFG.maxTurns);
   const timeoutMin = posNum(o.timeout ?? fm.timeout ?? base.timeoutMin, CFG.timeoutMin);
@@ -995,7 +1046,7 @@ async function cmdRun(specPath, o, parent = null) {
   const allowBash = [...new Set([...(fm.allow_bash ?? base.allowBash ?? []), ...verify])];
   const reportLines = posInt(fm.report_lines ?? base.reportLines, role === 'scan' ? Math.round(CFG.reportLines * 1.5) : CFG.reportLines);
   const title = parent ? (fm.title || `${parent.title} · 후속`) : spec.title;
-  const cfg = { role, model, effort, maxTurns, timeoutMin, scope, verify, allowBash, reportLines, persona: persona ? persona.label : null };
+  const cfg = { role, model, effort, maxTurns, timeoutMin, scope, verify, allowBash, reportLines, persona: persona ? persona.label : null, tier };
 
   ensureExclude(ctx);
   const id = newRunId(), runDir = runDirOf(ctx, id);
@@ -1018,11 +1069,12 @@ async function cmdRun(specPath, o, parent = null) {
     if (pm) { pm.children = [...new Set([...(pm.children || []), id])]; writeMeta(ctx, parent.id, pm); }
   }
   out(`[GLM] 시작 · ${id} · ${title}`);
-  out(`  ${role === 'scan' ? '조사' : '편집'} · ${model} · effort ${effort} · 최대 ${maxTurns}턴 · 제한 ${timeoutMin}분${persona ? ` · 역할 ${persona.label}` : ''}${parent ? ` · 이어서(${parent.id})` : ''}`);
+  out(`  ${role === 'scan' ? '조사' : '편집'} · ${tier ? `${tier}등급 · ` : ''}${model} · effort ${effort} · 최대 ${maxTurns}턴 · 제한 ${timeoutMin}분${persona ? ` · 역할 ${persona.label}` : ''}${parent ? ` · 이어서(${parent.id})` : ''}`);
   if (!ctx.isGit) out('  ⚠ git 저장소가 아니라 변경 추적·되돌리기가 제한됩니다.');
   else if (!snap) out('  ⚠ 스냅샷 실패 — 이번 실행은 되돌릴 수 없습니다.');
   for (const w of spec.warnings) out(`  ⚠ ${w}`);
   for (const w of persona?.warnings || []) out(`  ⚠ ${w}`);
+  if (tr?.warn) out(`  ⚠ ${tr.warn}`);
   if (role === 'edit' && !scope.length) out('  ⚠ scope 없음 — 범위 밖 변경을 검사하지 않습니다.');
   const rate0 = zaiRate(new Date());
   if (rate0.factor === 1) out(`  ⚠ z.ai ${rate0.label} — 비피크보다 크레딧이 2배 듭니다.`);

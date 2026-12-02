@@ -18,6 +18,7 @@ const secrets = require('./core/secrets');
 const checks = require('./core/checks');
 const sync = require('./core/sync');
 const claudemd = require('./core/claudemd');
+const tiers = require('./core/tiers');
 const claudebin = require('./core/claudebin');
 const remote = require('./core/remote');
 const history = require('./core/history');
@@ -116,6 +117,7 @@ function getState() {
       ...c, settings: { ...c.settings, githubToken: c.settings.githubToken ? MASK : '' },
       projects: c.projects.map(p => ({ ...p, remoteLabel: p.remote ? remote.label(p.remote, p.path) : '' })),
     },
+    tierPresets: tiers.presetList(), tierDefaults: tiers.TIER_DEFAULTS, // 렌더러용: 등급 프리셋 목록·기본 배정
     catalog: catalog.effective(P, c), checks: lastChecks, keySaved: secrets.hasKey(P.keyFile),
     rate: zaiRate(new Date()), update: updateState, repo: repoInfo(), paths: { home: HOME, skill: P.skillDir },
   };
@@ -144,7 +146,7 @@ function prepareRemote(p, c, extra = {}) {
   run = (async () => {
     const ssh = await remote.findSsh();
     if (!ssh) throw new Error(SSH_MISSING);
-    const key = p.mode !== 'claude' ? (secrets.loadKey(P.keyFile) || null) : null; // 평문 키는 이 인자로만 감
+    const key = remote.needsKey(p) ? (secrets.loadKey(P.keyFile) || null) : null; // 평문 키는 이 인자로만 감
     await remote.prepareOpen(p, { res: remoteRes(), sessionExtra: { ...sessionExtra(c), ...extra }, key, ssh });
     return ssh;
   })().finally(() => { remotePreparing.delete(p.id); });
@@ -315,8 +317,9 @@ async function toolGlmCheck() {
   if (!lastChecks) await refreshChecks();
   if (!lastChecks.node) return { code: -1, output: 'Node.js를 찾을 수 없습니다.' };
   const d = c.defaults;
+  const probe = tiers.tierProvider(d.tiers.t2.model) === 'zai' ? d.tiers.t2 : d.worker; // 연결 점검은 GLM 모델로(2등급이 Claude면 비상구 모델)
   const env = cleanEnv(process.env, {
-    GLM_KEY_FILE: P.keyFile, GLM_MODEL: d.worker.model, GLM_EFFORT: d.worker.effort, GLM_BASE_URL: c.settings.zaiBaseUrl,
+    GLM_KEY_FILE: P.keyFile, GLM_MODEL: probe.model, GLM_EFFORT: probe.effort || 'max', GLM_BASE_URL: c.settings.zaiBaseUrl,
     GLM_FAST_MODEL: catalog.effective(P, c).glm.fastModel || 'glm-5.3-flash', CLAUDE_LAUNCHER_HOME: HOME,
   });
   const cwd = (c.projects.find(p => !p.remote && fs.existsSync(p.path)) || {}).path || os.homedir();

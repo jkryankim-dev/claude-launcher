@@ -6,7 +6,7 @@
 //  meta.json    실행 메타. 임시 파일 쓰기+이름 바꾸기로 원자적 기록(읽을 때 깨진 것은 무시하면 된다).
 //               주요 필드: id, parent(이어받은 원 실행 id|null), children[후속 실행 id], title,
 //               spec(명세 경로, 저장소 상대 '/' 구분자), root/cwd('/' 구분자),
-//               cfg{role('edit'|'scan'),model,effort,maxTurns,timeoutMin,scope,verify,allowBash,reportLines},
+//               cfg{role('edit'|'scan'),model,effort,maxTurns,timeoutMin,scope,verify,allowBash,reportLines,persona,tier(1–4|null 배정표 등급)},
 //               pid(glm-run 프로세스), childPid(작업자 claude), startedAt/endedAt(ISO),
 //               status('running'→'done'|'failed'|'interrupted'|'timeout'),
 //               snapshot{tree,skipped}, sessionId, initModel, warnings[명세 머리말 경고],
@@ -286,6 +286,7 @@ function buildRun(runDir, id, projectPath, meta, specRaw) {
     persona: personaOf(meta, specRaw),
     model: (meta?.initModel || cfg.model) || null,
     effort: cfg.effort || null,
+    tier: Number.isInteger(cfg.tier) && cfg.tier >= 1 && cfg.tier <= 4 ? cfg.tier : null,
     state,
     startedAt,
     endedAt,

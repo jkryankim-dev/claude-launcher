@@ -558,3 +558,168 @@ test('--resume: persona 유지(후속 명세에 없으면 원 실행 것), 있�
   assert.match(promptAt(dir, 2), /이 스튜디오의 level-designer 역할이다/);
   assert.equal(metaAt(dir, 2).cfg.persona, 'level-designer');
 });
+
+// ── 등급(tier) ──
+const TIERS_ENV = JSON.stringify({
+  1: { model: 'glm-5.3-flash', effort: 'low' }, 2: { model: 'glm-5.3', effort: 'max' }, 3: { claude: 'sonnet' }, 4: { claude: 'opus' },
+});
+const tierSpec = (fm, persona = '') => `---
+title: 등급 테스트
+role: edit
+scope: [src]
+${persona ? `persona: ${persona}\n` : ''}${fm}---
+## 목표
+src/a.ts에 주석을 추가한다.
+`;
+const modelOf = L => L.args[L.args.indexOf('--model') + 1];
+
+test('tier: 1 / t2 / "2" 형식 모두 허용 — 모델·effort가 GLM_TIERS에서 오고 meta.cfg.tier·상태 줄에 남는다', () => {
+  const dir = makeRepo();
+  const l1 = path.join(TMP, 'log-tier1.json');
+  let r = run([spec(dir, 'tier1.md', tierSpec('tier: 1\n'))], dir, { MOCK_LOG: l1, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /편집 · 1등급 · glm-5\.3-flash · effort low/);
+  let L = readLog(l1);
+  assert.equal(modelOf(L), 'glm-5.3-flash');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'low');
+  assert.equal(metaAt(dir, 0).cfg.tier, 1);
+  assert.match(r.out, /\[GLM\] .* · 1등급 · glm-5\.3-flash · effort low · /, '요약의 모델 줄에 등급');
+  const l2 = path.join(TMP, 'log-tier2.json');
+  r = run([spec(dir, 'tier2.md', tierSpec('tier: t2\n'))], dir, { MOCK_LOG: l2, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  L = readLog(l2);
+  assert.equal(modelOf(L), 'glm-5.3');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'max');
+  assert.equal(metaAt(dir, 1).cfg.tier, 2);
+  const l3 = path.join(TMP, 'log-tier3.json');
+  r = run([spec(dir, 'tier3.md', tierSpec('tier: "2"\n'))], dir, { MOCK_LOG: l3, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(metaAt(dir, 2).cfg.tier, 2);
+  assert.match(run(['--status', runsOf(dir)[0]], dir).out, /1등급/);
+});
+
+test('tier: 범위 밖 값은 실행 전에 오류, Claude 배정 등급은 Agent 도구 안내 오류', () => {
+  const dir = makeRepo();
+  for (const bad of ['9', '0', 'abc', 't5']) {
+    const r = run([spec(dir, 'bad.md', tierSpec(`tier: ${bad}\n`))], dir, { GLM_TIERS: TIERS_ENV });
+    assert.notEqual(r.code, 0, bad);
+    assert.match(r.err, /tier는 1–4/, bad);
+  }
+  let r = run([spec(dir, 'c3.md', tierSpec('tier: 3\n'))], dir, { GLM_TIERS: TIERS_ENV });
+  assert.notEqual(r.code, 0);
+  assert.match(r.err, /3등급은 Claude 하위 모델\(sonnet\) 배정입니다 — glm-delegate가 아니라 Agent 도구\(model: sonnet\)로 맡기세요\./);
+  r = run([spec(dir, 'c4.md', tierSpec('tier: 4\n'))], dir, { GLM_TIERS: TIERS_ENV });
+  assert.match(r.err, /4등급은 Claude 하위 모델\(opus\)/);
+  assert.ok(!fs.existsSync(path.join(dir, '.glm/runs')), '실행 기록을 만들지 않는다');
+});
+
+test('tier: GLM_TIERS가 없거나 깨졌을 때 — 1등급 flash·low, 2등급 기본, 3·4등급은 경고 + 기본 모델·max', () => {
+  const dir = makeRepo();
+  for (const [name, env] of [['없음', {}], ['깨짐', { GLM_TIERS: '{not json' }], ['배열', { GLM_TIERS: '[1,2]' }]]) {
+    const la = path.join(TMP, `log-tf1-${name}.json`);
+    let r = run([spec(dir, `tf1-${name}.md`, tierSpec('tier: 1\n'))], dir, { MOCK_LOG: la, ...env });
+    assert.equal(r.code, 0, name + r.out + r.err);
+    let L = readLog(la);
+    assert.equal(modelOf(L), 'glm-5.3-flash', name);
+    assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'low', name);
+    const lb = path.join(TMP, `log-tf2-${name}.json`);
+    r = run([spec(dir, `tf2-${name}.md`, tierSpec('tier: 2\n'))], dir, { MOCK_LOG: lb, GLM_MODEL: 'glm-5.3[1m]', GLM_EFFORT: 'high', ...env });
+    assert.equal(r.code, 0, name + r.out + r.err);
+    L = readLog(lb);
+    assert.equal(modelOf(L), 'glm-5.3[1m]', '2등급은 세션 환경의 기본 작업자 모델');
+    assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'high');
+    const lc = path.join(TMP, `log-tf3-${name}.json`);
+    r = run([spec(dir, `tf3-${name}.md`, tierSpec('tier: 3\n'))], dir, { MOCK_LOG: lc, ...env });
+    assert.equal(r.code, 0, name + r.out + r.err);
+    assert.match(r.out, /3등급 배정을 알 수 없어/);
+    L = readLog(lc);
+    assert.equal(modelOf(L), 'glm-5.3');
+    assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'max');
+  }
+});
+
+test('tier 우선순위: 명령줄 > 명세 model/effort > 명세 tier — model과 effort가 따로 사다리를 탄다', () => {
+  const dir = makeRepo();
+  const la = path.join(TMP, 'log-tp-a.json');
+  let r = run([spec(dir, 'tpa.md', tierSpec('tier: 1\neffort: max\n'))], dir, { MOCK_LOG: la, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  let L = readLog(la);
+  assert.equal(modelOf(L), 'glm-5.3-flash', 'model은 tier에서');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'max', 'effort는 명세에서');
+  const lb = path.join(TMP, 'log-tp-b.json');
+  r = run([spec(dir, 'tpb.md', tierSpec('tier: 1\nmodel: glm-4.6\n'))], dir, { MOCK_LOG: lb, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  L = readLog(lb);
+  assert.equal(modelOf(L), 'glm-4.6', '명세 model이 tier를 이긴다');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'low', 'effort는 tier에서');
+  const lc = path.join(TMP, 'log-tp-c.json');
+  r = run([spec(dir, 'tpc.md', tierSpec('tier: 2\nmodel: glm-4.6\n')), '--model', 'glm-4.5', '--effort', 'medium'], dir, { MOCK_LOG: lc, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  L = readLog(lc);
+  assert.equal(modelOf(L), 'glm-4.5', '명령줄이 최우선');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'medium');
+  assert.equal(metaAt(dir, 2).cfg.tier, 2, '모델을 덮어써도 등급은 기록');
+});
+
+test('tier 우선순위: 명세 tier > persona 역할 model, 역할 tier는 역할 model이 없을 때만, 세션 환경보다 앞', () => {
+  const dir = makeRepo();
+  makeStudio(dir, [ROLE_GLM, { id: 'tier-role', engine: 'glm', tier: 1, name: '등급 역할' }]);
+  const la = path.join(TMP, 'log-pt-a.json');
+  let r = run([spec(dir, 'pta.md', tierSpec('tier: 2\n', 'gameplay-programmer'))], dir, { MOCK_LOG: la, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  let L = readLog(la);
+  assert.equal(modelOf(L), 'glm-5.3', '명세 tier가 역할 model(glm-4.7)보다 앞');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'max');
+  const lb = path.join(TMP, 'log-pt-b.json');
+  r = run([spec(dir, 'ptb.md', tierSpec('', 'tier-role'))], dir, { MOCK_LOG: lb, GLM_TIERS: TIERS_ENV, GLM_MODEL: 'glm-9', GLM_EFFORT: 'high' });
+  assert.equal(r.code, 0, r.out + r.err);
+  L = readLog(lb);
+  assert.equal(modelOf(L), 'glm-5.3-flash', '역할 tier가 세션 환경보다 앞');
+  assert.equal(L.env.CLAUDE_CODE_EFFORT_LEVEL, 'low');
+  assert.equal(metaAt(dir, 1).cfg.tier, 1);
+  assert.doesNotMatch(r.out, /Claude 역할/);
+});
+
+test('persona 역할 tier가 Claude 배정이면(engine 없음) 기존 Agent 도구 경고 경로, 모델은 기본값', () => {
+  const dir = makeRepo();
+  makeStudio(dir, [{ id: 'writer', tier: 3, name: '작가' }, { id: 'sonnet-role', model: 'sonnet', name: '소넷 역할' }]);
+  const la = path.join(TMP, 'log-pc-a.json');
+  let r = run([spec(dir, 'pca.md', tierSpec('', 'writer'))], dir, { MOCK_LOG: la, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /writer는 Claude 역할이다\. Agent 도구로 불러야 한다/);
+  assert.equal(modelOf(readLog(la)), 'glm-5.3');
+  const lb = path.join(TMP, 'log-pc-b.json');
+  r = run([spec(dir, 'pcb.md', tierSpec('', 'sonnet-role'))], dir, { MOCK_LOG: lb });
+  assert.match(r.out, /sonnet-role는 Claude 역할이다/, 'engine이 없으면 풀린 모델로 판단');
+  assert.equal(modelOf(readLog(lb)), 'glm-5.3');
+});
+
+test('--resume: 부모의 tier를 유지하고, 후속 명세의 tier가 있으면 그쪽', () => {
+  const dir = makeRepo();
+  const l1 = path.join(TMP, 'log-rt1.json');
+  let r = run([spec(dir, 'rt1.md', tierSpec('tier: 1\n'))], dir, { MOCK_LOG: l1, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  write(dir, '.glm/tasks/rt-fix.md', '# 후속\n한 줄 더.\n');
+  const l2 = path.join(TMP, 'log-rt2.json');
+  r = run(['--resume', 'latest', '.glm/tasks/rt-fix.md'], dir, { MOCK_LOG: l2, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /이어서\(/);
+  assert.match(r.out, /1등급 · glm-5\.3-flash/);
+  assert.equal(modelOf(readLog(l2)), 'glm-5.3-flash');
+  assert.equal(metaAt(dir, 1).cfg.tier, 1, '부모의 등급 유지');
+  write(dir, '.glm/tasks/rt-fix2.md', '---\ntier: 2\n---\n# 후속\n한 줄 더.\n');
+  const l3 = path.join(TMP, 'log-rt3.json');
+  r = run(['--resume', 'latest', '.glm/tasks/rt-fix2.md'], dir, { MOCK_LOG: l3, GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(modelOf(readLog(l3)), 'glm-5.3');
+  assert.equal(metaAt(dir, 2).cfg.tier, 2);
+});
+
+test('tier 없는 실행: meta.cfg.tier는 null이고 상태 줄·요약에 등급이 나오지 않는다', () => {
+  const dir = makeRepo();
+  const r = run([spec(dir)], dir, { MOCK_FILES: 'src/a.ts', GLM_TIERS: TIERS_ENV });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(metaAt(dir, 0).cfg.tier, null);
+  assert.doesNotMatch(r.out, /등급/);
+  assert.doesNotMatch(JSON.stringify(metaAt(dir, 0)), /zai-test-key/, '키는 meta에 없다');
+});

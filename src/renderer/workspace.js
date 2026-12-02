@@ -1,5 +1,5 @@
 'use strict';
-/* global api, ChatUI, TermUI, FMT, MD */
+/* global api, ChatUI, TermUI, FMT, MD, TIERUI */
 // 작업 공간: 왼쪽 사이드바(지난 대화) · 가운데(탭 줄 + 채팅/터미널/기록 보기) · 오른쪽 패널(위임 현황·조직도).
 // 탭 줄(#tabs)을 여기서 그린다(채팅 탭과 터미널 탭이 같은 줄에 공존).
 window.WS = (() => {
@@ -424,6 +424,8 @@ ${!h.err && !h.loaded ? '<p class="muted side-note">불러오는 중…</p>' : '
     if (st.projectId !== pid) return;
     if (r && r.ok) { st.runs = Array.isArray(r.runs) ? r.runs : []; renderPanel(); }
   }
+  /** 위임 실행의 배정표 등급 표시("2등급"). tier가 없는 옛 기록은 아무것도 붙이지 않는다 */
+  const tierTag = r => (Number.isInteger(r.tier) && r.tier >= 1 && r.tier <= 4 ? `<span class="tier-tag">${r.tier}등급</span>` : '');
   function runItemHTML(r) {
     const who = r.persona ? (roleName(r.persona) || r.persona) : (r.role === 'edit' ? '편집' : r.role === 'scan' ? '조사' : '위임');
     const elapsed = r.state === 'running' && r.startedAt
@@ -434,7 +436,7 @@ ${!h.err && !h.loaded ? '<p class="muted side-note">불러오는 중…</p>' : '
 <span class="ri-ico ${esc(r.state)}" title="${esc(RUN_STATE[r.state] || r.state)}">${RUN_ICON[r.state] || '?'}</span>
 <span class="ri-main">
 <span class="ri-title">${esc(r.title || '(제목 없음)')}</span>
-<span class="ri-sub">${esc([who, r.model || '', r.effort || ''].filter(Boolean).join(' · '))}</span>
+<span class="ri-sub">${esc([who, r.model || '', r.effort || ''].filter(Boolean).join(' · '))}${tierTag(r)}</span>
 <span class="ri-meta">${elapsed} · 턴 ${r.turns ?? 0} · 파일 ${r.editedFiles ?? 0}${v}</span>
 ${r.lastAction ? `<span class="ri-last">${esc(r.lastAction)}</span>` : ''}
 </span></button>`;
@@ -499,7 +501,7 @@ ${a.lastAction ? `<span class="ri-last">${esc(a.lastAction)}</span>` : ''}
       ? `<div class="tsec">이어받은 원래 명세 — ${esc(r.origin.title || r.origin.id || '')}</div><div class="md det-md">${md(r.origin.spec)}</div>`
       : '';
     box.innerHTML = `${back}
-<div class="det-head"><b>${esc(r.title || '(제목 없음)')}</b><span class="muted">${esc([who, RUN_STATE[r.state] || r.state, r.model || '', r.effort || ''].filter(Boolean).join(' · '))} · ${elapsed} · 턴 ${r.turns ?? 0}</span></div>
+<div class="det-head"><b>${esc(r.title || '(제목 없음)')}</b><span class="muted">${esc([who, RUN_STATE[r.state] || r.state, r.model || '', r.effort || ''].filter(Boolean).join(' · '))}${tierTag(r)} · ${elapsed} · 턴 ${r.turns ?? 0}</span></div>
 <div class="tsec">프롬프트</div>
 ${origin}
 <div class="md det-md">${md(r.spec || '(명세 없음)')}</div>
@@ -569,7 +571,7 @@ ${(Array.isArray(r.warnings) && r.warnings.length) ? `<ul class="det-warn">${r.w
     const node = r => {
       const sub = (kids.get(r.id) || []).map(node).join('');
       return `<details class="org-node${busyIds.has(r.id) ? ' busy' : ''}" open>
-<summary><span class="org-role">${roleChip(r)}</span><span class="org-model muted">${esc([r.model, r.effort].filter(Boolean).join(' · '))}</span></summary>
+<summary><span class="org-role">${roleChip(r)}</span><span class="org-model muted">${esc(roleModelText(r))}</span></summary>
 ${sub ? `<div class="org-children">${sub}</div>` : ''}
 </details>`;
     };
@@ -578,6 +580,13 @@ ${sub ? `<div class="org-children">${sub}</div>` : ''}
 <div class="org-children">${(kids.get('director') || []).map(node).join('')}</div>
 </div>`;
   }
+  /** 조직도 역할의 모델 표시: 고정 모델이면 그 값, 등급 역할이면 "N등급 · 모델 · effort"(이 폴더의 배정표 기준). 모르면 빈 문자열 */
+  function roleModelText(r) {
+    const p = cur();
+    const m = TIERUI.roleTierModel(r, p && p.tiers, undefined);
+    if (!m) return [r.model, r.effort].filter(Boolean).join(' · ');
+    return [m.pinned ? '' : m.tier + '등급', m.model, m.effort].filter(Boolean).join(' · ');
+  }
   const roleChip = r => `<button type="button" class="org-role-btn${r.engine === 'glm' ? ' glm' : ''}" data-role="${esc(r.id)}"><i class="dot ${r.engine === 'glm' ? 'glm' : 'claude'}"></i><span>${esc(r.name)}</span></button>`;
   function orgDeptHTML(org, busyIds) {
     return (org.departments || []).map(d => {
@@ -585,14 +594,14 @@ ${sub ? `<div class="org-children">${sub}</div>` : ''}
       if (!roles.length) return '';
       return `<div class="org-dept"><div class="s-group">${esc(d.name)}</div>`
         + (d.mission ? `<p class="muted dept-mission">${esc(d.mission)}</p>` : '')
-        + `<div class="org-dept-roles">${roles.map(r => `<button type="button" class="org-role-btn${r.engine === 'glm' ? ' glm' : ''}${busyIds.has(r.id) ? ' busy' : ''}" data-role="${esc(r.id)}"><i class="dot ${r.engine === 'glm' ? 'glm' : 'claude'}"></i><span>${esc(r.name)}</span><span class="org-model muted">${esc([r.model, r.effort].filter(Boolean).join(' · '))}</span></button>`).join('')}</div></div>`;
+        + `<div class="org-dept-roles">${roles.map(r => `<button type="button" class="org-role-btn${r.engine === 'glm' ? ' glm' : ''}${busyIds.has(r.id) ? ' busy' : ''}" data-role="${esc(r.id)}"><i class="dot ${r.engine === 'glm' ? 'glm' : 'claude'}"></i><span>${esc(r.name)}</span><span class="org-model muted">${esc(roleModelText(r))}</span></button>`).join('')}</div></div>`;
     }).join('');
   }
   function renderRoleDetail(box, org, busyIds) {
     const r = (org.roles || []).find(x => x.id === st.orgDetail);
     if (!r) { st.orgDetail = null; renderOrg(box); return; }
     box.innerHTML = `<button type="button" class="btn ghost sm" data-back="1">← 조직도</button>
-<div class="det-head"><b><i class="dot ${r.engine === 'glm' ? 'glm' : 'claude'}"></i> ${esc(r.name)}</b><span class="muted">${esc([r.model, r.effort].filter(Boolean).join(' · '))}${busyIds.has(r.id) ? ' · 지금 일하는 중' : ''}</span></div>
+<div class="det-head"><b><i class="dot ${r.engine === 'glm' ? 'glm' : 'claude'}"></i> ${esc(r.name)}</b><span class="muted">${esc(roleModelText(r))}${busyIds.has(r.id) ? ' · 지금 일하는 중' : ''}</span></div>
 ${r.when ? `<div class="tsec">언제 부르나</div><p>${esc(r.when)}</p>` : ''}
 ${Array.isArray(r.duties) && r.duties.length ? `<div class="tsec">책임</div><ul class="det-list">${r.duties.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
 ${Array.isArray(r.outputs) && r.outputs.length ? `<div class="tsec">산출물</div><ul class="det-list">${r.outputs.map(x => `<li><code>${esc(x)}</code></li>`).join('')}</ul>` : ''}

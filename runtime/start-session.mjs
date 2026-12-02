@@ -17,11 +17,119 @@ const ZAI_URL = 'https://api.z.ai/api/anthropic';
 const STRIP = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_)/i;
 const STRIP_EXACT = new Set(['CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION',
   'CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_ALWAYS_ENABLE_EFFORT', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-  'GLM_WORKER', 'GLM_DELEGATE', 'GLM_MODEL', 'GLM_EFFORT', 'GLM_KEY_FILE', 'GLM_BASE_URL', 'GLM_FAST_MODEL']);
-const MODE_NAME = { split: '분담', claude: 'Claude만', glm: 'GLM만' };
+  'GLM_WORKER', 'GLM_DELEGATE', 'GLM_MODEL', 'GLM_EFFORT', 'GLM_TIERS', 'GLM_KEY_FILE', 'GLM_BASE_URL', 'GLM_FAST_MODEL']);
+const MODE_NAME = { split: '분담', claude: 'Claude만', glm: 'GLM만(비상구)' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = v => typeof v === 'string' && UUID_RE.test(v);
 const useEffort = e => !!e && e !== 'off';
+
+// ── 등급 배정표(src/core/tiers.js와 같은 기본값 — 런타임은 core를 require할 수 없어 최소한만 복제) ──
+const TIER_IDS = ['t1', 't2', 't3', 't4'];
+const TIER_DEFAULTS = {
+  t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+  t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+};
+const TIER_LABEL = { t1: '단순', t2: '일반', t3: '판단', t4: '심층' };
+const isGlm = m => /^glm/i.test(String(m == null ? '' : m).trim());
+/** Agent 도구 model 인자로 쓸 별칭. glm이면 null */
+export function claudeAlias(m) {
+  const v = String(m == null ? '' : m).toLowerCase();
+  if (isGlm(v)) return null;
+  return ['haiku', 'sonnet', 'opus', 'fable'].find(a => v.includes(a)) || null;
+}
+/** 세션 JSON의 tiers → 정규화된 t1–t4. tiers가 없으면(옛 세션) 기본값 + worker가 GLM이면 t2←worker */
+export function resolveTiers(s) {
+  const x = s && s.tiers && typeof s.tiers === 'object' && !Array.isArray(s.tiers) ? s.tiers : null;
+  const out = {};
+  for (const id of TIER_IDS) {
+    const t = x && x[id] && typeof x[id] === 'object' ? x[id] : {};
+    out[id] = {
+      model: typeof t.model === 'string' && t.model.trim() ? t.model.trim() : TIER_DEFAULTS[id].model,
+      effort: typeof t.effort === 'string' ? t.effort.trim() : TIER_DEFAULTS[id].effort,
+    };
+  }
+  const w = s && s.worker;
+  if (!x && w && typeof w.model === 'string' && isGlm(w.model)) {
+    out.t2 = { model: w.model.trim(), effort: typeof w.effort === 'string' ? w.effort.trim() : out.t2.effort };
+  }
+  return out;
+}
+const dot = t => (t.effort ? `${t.model} · ${t.effort}` : t.model);
+
+/** 분담(split) 세션에서 메인에게 줄 등급 배정 지침(한국어 마크다운). split이 아니면 ''.
+ *  Claude인데 별칭을 모르는 등급은 '메인이 직접'으로 쓰고 warnings(배열)에 한 줄 남긴다. 순수 함수 */
+export function renderTierBrief(s, warnings = []) {
+  if (!s || s.mode !== 'split') return '';
+  const tiers = resolveTiers(s);
+  const mainAlias = claudeAlias(s.main && s.main.model);
+  const WHAT = {
+    t1: '일괄 치환·목록·문서·목업 데이터',
+    t2: '명세로 적을 수 있는 구현·테스트·전수 조사(파일 3개 이상 읽는 조사 포함)',
+    t3: '명세가 애매한 구현·리뷰·글·기획 초안',
+    t4: '설계 검토·원인 불명 버그·까다로운 리팩터링',
+  };
+  let anyGlm = false, anyAgent = false;
+  const rows = TIER_IDS.map((id, i) => {
+    const t = tiers[id];
+    let where, how;
+    if (isGlm(t.model)) {
+      anyGlm = true;
+      where = dot(t);
+      how = `glm-delegate 명세 머리말에 \`tier: ${i + 1}\``;
+    } else {
+      const alias = claudeAlias(t.model);
+      if (!alias) {
+        warnings.push(`${i + 1}등급 모델 "${t.model}"의 Claude 별칭(haiku·sonnet·opus·fable)을 알 수 없어 메인이 직접 맡는 것으로 적었습니다.`);
+        where = how = '메인이 직접';
+      } else if (alias === mainAlias) {
+        where = how = '메인이 직접';
+      } else {
+        anyAgent = true;
+        where = alias;
+        how = `Agent 도구 \`model: ${alias}\`${t.effort ? `, \`effort: ${t.effort}\`` : ''}`;
+      }
+    }
+    return `| ${i + 1} ${TIER_LABEL[id]} | ${WHAT[id]} | ${where} | ${how} |`;
+  });
+  const lim = [];
+  if (anyGlm) lim.push('GLM 작업자는 최대 5개');
+  if (anyAgent) lim.push('Claude 하위 모델(Agent)은 최대 2개까지(구독 한도를 메인과 함께 쓴다)');
+  const L = [
+    '## 작업 배정표 (이 세션)',
+    '메인(너)은 요구 정리·작업 분할·명세 작성·결과 리뷰·최종 판단만 맡는다. 일을 받으면 먼저 등급을 정하고 아래 표대로 맡긴다. 애매하면 낮은 등급부터 맡긴다.',
+    '',
+    '| 등급 | 어떤 일 | 맡길 곳 | 방법 |',
+    '|---|---|---|---|',
+    ...rows,
+    '',
+    '- 직접 처리: 인증·결제·세금 로직, 비밀값이 얽힌 작업, 파일 1개의 몇 줄짜리 수정, 최종 판단.',
+    '- 같은 등급에서 2번 실패하면 한 등급 올려 맡긴다. 4등급도 실패하면 직접 한다.',
+  ];
+  if (lim.length) L.push(`- 동시에 ${lim.join(', ')} 돌린다.`);
+  if (anyAgent) {
+    L.push('- Agent 도구로 맡길 때는 프롬프트 첫 줄에 "너는 N등급 작업자다. 다시 위임하지 말고 직접 끝낸 뒤, 한 일과 바뀐 파일을 요약해 보고한다."를 넣는다.'
+      + (anyGlm ? ' 범위가 넓은 구현은 Agent가 아니라 2등급 명세로 보낸다(범위 제한·검증·되돌리기가 있다).' : ''));
+  }
+  L.push('- 조직도 역할이 있는 폴더에서는 역할을 고르되, 모델은 그 역할의 등급이 정한다.');
+  L.push('- 마치면 "1등급 a건 · 2등급 b건 · 3등급 c건 · 4등급 d건 · 직접 m건"을 한 줄로 보고한다.');
+  return L.join('\n');
+}
+
+/** extraArgs 토큰에서 --append-system-prompt(공백 값·= 형식)를 뽑아 낸다 → { tokens(제거된 나머지), values } */
+function takeAppendArgs(tokens) {
+  const rest = [], values = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === '--append-system-prompt') {
+      const nxt = tokens[i + 1];
+      if (typeof nxt === 'string' && nxt && !nxt.startsWith('--')) { values.push(nxt); i++; }
+      continue;
+    }
+    if (typeof t === 'string' && t.startsWith('--append-system-prompt=')) { const v = t.slice(23); if (v) values.push(v); continue; }
+    rest.push(t);
+  }
+  return { tokens: rest, values };
+}
 
 export function launcherHome(env = process.env) {
   if (env.CLAUDE_LAUNCHER_HOME) return env.CLAUDE_LAUNCHER_HOME;
@@ -64,6 +172,7 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
   const warnings = [];
   const chrome = chromeDefault(s, env);
   let lines;
+  let brief = '';
   if (s.mode === 'glm') {
     const m = s.worker.model;
     if (!key) return { error: 'z.ai 키가 없습니다. 런처 → 설정 → z.ai 키를 저장한 뒤 다시 여세요.' };
@@ -83,29 +192,48 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
     args.push('--model', s.main.model);
     if (useEffort(s.main.effort)) args.push('--effort', s.main.effort);
     if (s.mode === 'split') {
-      Object.assign(e, { GLM_DELEGATE: 'on', GLM_MODEL: s.worker.model, GLM_EFFORT: s.worker.effort || 'max' });
-      if (s.keyFile) e.GLM_KEY_FILE = s.keyFile;
-      if (s.zaiBaseUrl) e.GLM_BASE_URL = s.zaiBaseUrl;
-      if (s.fastModel) e.GLM_FAST_MODEL = s.fastModel;
+      const tiers = resolveTiers(s);
+      if (TIER_IDS.some(id => isGlm(tiers[id].model))) {
+        e.GLM_DELEGATE = 'on';
+        const pick = isGlm(tiers.t2.model) ? tiers.t2 : isGlm(tiers.t1.model) ? tiers.t1 : null;
+        if (pick) { e.GLM_MODEL = pick.model; e.GLM_EFFORT = pick.effort || 'max'; }
+        if (s.keyFile) e.GLM_KEY_FILE = s.keyFile;
+        if (s.zaiBaseUrl) e.GLM_BASE_URL = s.zaiBaseUrl;
+        if (s.fastModel) e.GLM_FAST_MODEL = s.fastModel;
+      } else e.GLM_DELEGATE = 'off';
+      const gt = {};
+      TIER_IDS.forEach((id, i) => {
+        const t = tiers[id];
+        gt[i + 1] = isGlm(t.model) ? { model: t.model, effort: t.effort } : { claude: claudeAlias(t.model) || t.model };
+      });
+      e.GLM_TIERS = JSON.stringify(gt);
+      brief = renderTierBrief(s, warnings);
       lines = [`메인 ${s.main.model}, effort ${s.main.effort || '기본'} (Claude 구독)`,
-        `작업자 ${s.worker.model}, effort ${s.worker.effort || 'max'} (z.ai) — 반복 작업은 GLM에 위임`];
+        TIER_IDS.map((id, i) => `${i + 1} ${TIER_LABEL[id]} ${tiers[id].model}${tiers[id].effort ? `·${tiers[id].effort}` : ''}`).join('  ')];
     } else {
       e.GLM_DELEGATE = 'off';
       lines = [`Claude 전용: ${s.main.model}, effort ${s.main.effort || '기본'} (Claude 구독, 위임 안 함)`];
     }
   }
   if (chrome) args.push('--chrome'); // Claude in Chrome 기본 켜기 — model/effort 뒤, 사용자 인자 앞
-  if (s.extraArgs) args.push(...splitArgs(s.extraArgs));
+  let userArgs = s.extraArgs ? splitArgs(s.extraArgs) : [];
+  if (brief) {
+    // 사용자 extraArgs에 --append-system-prompt가 있으면 배정표 뒤에 이어 붙여 하나로 합친다(둘 다 살아야 한다).
+    const t = takeAppendArgs(userArgs);
+    userArgs = t.tokens;
+    args.push('--append-system-prompt', [brief, ...t.values].join('\n\n'));
+  }
+  args.push(...userArgs);
   if (s.resume !== undefined && s.resume !== null && s.resume !== '') {
     if (isUuid(s.resume)) args.push('--resume', s.resume);
     else warnings.push(`이어하기(resume)를 무시했습니다 — 세션 id가 UUID 형식이 아닙니다: ${String(s.resume).slice(0, 40)}`);
   }
-  if (s.ext && s.ext.studio === true && s.path) {
+  if (s.mode === 'split' && s.ext && s.ext.studio === true && s.path) {
     e.STUDIO_TOOL = defaultStudioTool();
     e.STUDIO_ORG = path.join(s.path, '.studio', 'org.json');
   }
   e.CLAUDE_LAUNCHER_PROJECT = s.name || '';
-  return { env: e, args, lines, warnings, chrome };
+  return { env: e, args, lines, warnings, chrome, brief };
 }
 
 /** 이 시작기 옆에 함께 설치되는 스튜디오 도구(studio.mjs)의 절대 경로 */
@@ -117,9 +245,10 @@ export function defaultStudioTool() {
  *  어떤 실패도 던지지 않는다(실패는 경고 문구로만 — 세션 시작은 계속된다). */
 export async function runStudioEnsure(s, { tool = defaultStudioTool() } = {}) {
   if (!s || !s.ext || s.ext.studio !== true) return [];
+  if (s.mode !== 'split') return ['조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.'];
   try {
     const mod = await import(pathToFileURL(path.resolve(tool)).href);
-    const r = await mod.ensureStudio(s.path);
+    const r = await mod.ensureStudio(s.path, { tiers: resolveTiers(s), mainModel: s.main && s.main.model });
     const lines = [];
     if (r && r.seeded) lines.push('게임 스튜디오 조직도를 만들었습니다 — .studio/ORG.md');
     if (r && Array.isArray(r.warnings)) for (const w of r.warnings.slice(0, 2)) lines.push(`스튜디오 경고: ${w}`);
@@ -161,7 +290,15 @@ export function chatExtraArgs(str) {
 export function buildChatSession(s, { env = process.env, key = '', home = os.homedir() } = {}) {
   const b = buildSession(s, { env, key, home });
   if (b.error) return { error: b.error };
-  const { extraArgs, permissionMode } = chatExtraArgs(s.extraArgs || '');
+  const { extraArgs: rawExtra, permissionMode } = chatExtraArgs(s.extraArgs || '');
+  // --append-system-prompt는 SDK 옵션 systemPrompt.append로 보낸다(extraArgs에 중복으로 넣지 않는다). 배정표 뒤에 사용자 값을 잇는다.
+  let extraArgs = rawExtra, userAppend = '';
+  if (rawExtra && Object.prototype.hasOwnProperty.call(rawExtra, 'append-system-prompt')) {
+    const { 'append-system-prompt': v, ...restArgs } = rawExtra;
+    userAppend = typeof v === 'string' ? v : '';
+    extraArgs = Object.keys(restArgs).length ? restArgs : undefined;
+  }
+  const appendSystemPrompt = [b.brief, userAppend].filter(Boolean).join('\n\n') || null;
   const worker = s.mode === 'glm';
   const model = worker ? s.worker.model : s.main.model;
   const effort = worker ? s.worker.effort : s.main.effort;
@@ -171,6 +308,7 @@ export function buildChatSession(s, { env = process.env, key = '', home = os.hom
     effort: useEffort(effort) ? effort : null,
     extraArgs: b.chrome ? { chrome: null, ...(extraArgs || {}) } : extraArgs, // chrome 먼저, 그다음 사용자 인자
     permissionMode: permissionMode || null,
+    appendSystemPrompt,
     configDir: worker ? (b.env.CLAUDE_CONFIG_DIR || null) : null,
     resume: isUuid(s.resume) ? s.resume : null,
     warnings: b.warnings,
@@ -217,7 +355,15 @@ function resolveClaude() {
   const guess = IS_WIN && [path.join(os.homedir(), '.local', 'bin', 'claude.exe'), path.join(process.env.APPDATA || '', 'npm', 'claude.cmd')].find(p => fs.existsSync(p));
   return guess ? viaFile(guess) : null;
 }
-const q = a => (/^[\w\-.:\\/=@+,[\]]+$/.test(a) ? a : `"${String(a).replace(/"/g, '\\"')}"`);
+/** cmd.exe(.cmd/.bat을 셸로 띄우는 경로)용 인자 인용. cmd는 줄바꿈에서 명령이 끊기고 `\"` 이스케이프를 모르며
+ *  `%VAR%`를 풀어 쓴다. 그래서 줄바꿈 → ` ⏎ `, `"` → `'`, `%` → 전각 `％`로 바꿔 한 줄 인용 문자열로 만든다
+ *  (`| & < > ^`는 큰따옴표 안에서 글자 그대로다). 글자가 조금 달라지는 것이 한계. */
+export function shellQuoteArg(a) {
+  const v = String(a);
+  if (/^[\w\-.:\\/=@+,[\]]+$/.test(v)) return v;
+  return `"${v.replace(/\r?\n|\r/g, ' ⏎ ').replace(/"/g, "'").replace(/%/g, '％')}"`;
+}
+const q = shellQuoteArg;
 function runInherit(bin, args, opts) {
   return new Promise(resolve => {
     const all = [...bin.pre, ...args];
@@ -286,7 +432,8 @@ async function main() {
   const r = await runInherit(bin, b.args, { cwd: s.path, env: b.env });
   if (r.error) out(`\n\x1b[31m✕\x1b[0m claude 실행 실패: ${r.error.message}`);
   if (s.keepShell !== false) {
-    out(`\n${dim('Claude Code가 끝났습니다. 이어서 하려면:')} claude --continue ${b.args.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
+    const hint = b.args.filter((a, i) => a !== '--append-system-prompt' && b.args[i - 1] !== '--append-system-prompt'); // 긴 배정표는 안내에서 뺀다
+    out(`\n${dim('Claude Code가 끝났습니다. 이어서 하려면:')} claude --continue ${hint.map(a => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
     openShell(s.path, b.env);
   }
   process.exitCode = r.code;

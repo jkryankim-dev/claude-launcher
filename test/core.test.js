@@ -309,3 +309,13 @@ test('launch: 원격 프로젝트 — wt 인자(탭·분할·로컬 혼합)·con
   delete inFile.writtenAt;
   assert.deepEqual(inFile, sd, 'sessionData는 writeSessionFile이 쓰는 내용과 같음');
 });
+
+test('config: 옛 config 파일(tiers 없음)을 읽으면 worker가 t2가 되고, 저장하면 tiers가 기록된다', () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'core-tiers-')), 'config.json');
+  fs.writeFileSync(f, JSON.stringify({ version: 1, defaults: { worker: { model: 'glm-5.3[1m]', effort: 'high' } }, projects: [{ id: 'abcd', path: 'C:\dev\a' }] }));
+  const c = config.load(f);
+  assert.deepEqual(c.defaults.tiers.t2, { model: 'glm-5.3[1m]', effort: 'high' });
+  assert.deepEqual(c.projects[0].tiers, c.defaults.tiers);
+  config.save(f, c);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')).defaults.tiers.t2, { model: 'glm-5.3[1m]', effort: 'high' });
+});

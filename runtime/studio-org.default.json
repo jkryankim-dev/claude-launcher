@@ -14,7 +14,7 @@
   "roles": [
     {
       "id": "game-designer", "dept": "design", "name": "게임 디자이너",
-      "engine": "claude", "model": "opus",
+      "engine": "claude", "tier": 4,
       "reports_to": "director",
       "when": "게임의 재미·코어 루프·시스템 방향을 정하거나 기획 문서가 필요할 때",
       "duties": [
@@ -29,7 +29,7 @@
     },
     {
       "id": "narrative-writer", "dept": "design", "name": "내러티브 작가",
-      "engine": "claude", "model": "sonnet",
+      "engine": "claude", "tier": 3,
       "reports_to": "game-designer",
       "when": "스토리·세계관·캐릭터·대사·게임 내 텍스트 문안이 필요할 때",
       "duties": [
@@ -43,7 +43,7 @@
     },
     {
       "id": "balance-data", "dept": "design", "name": "밸런스·데이터 테이블",
-      "engine": "glm", "model": "glm-5.3-flash", "effort": "high",
+      "tier": 1,
       "reports_to": "game-designer",
       "when": "수치 표(드롭율·성장 곡선·경제·난이도)를 계산해 데이터 파일로 만들 때",
       "duties": [
@@ -57,7 +57,7 @@
     },
     {
       "id": "tech-director", "dept": "dev", "name": "테크 디렉터",
-      "engine": "claude", "model": "opus",
+      "engine": "claude", "tier": 4,
       "reports_to": "director",
       "when": "기술 설계·아키텍처 결정·코드 리뷰·구현 명세 작성이 필요할 때",
       "duties": [
@@ -72,7 +72,7 @@
     },
     {
       "id": "gameplay-programmer", "dept": "dev", "name": "게임플레이 프로그래머",
-      "engine": "glm", "model": "glm-5.3", "effort": "max",
+      "tier": 2,
       "reports_to": "tech-director",
       "when": "게임 규칙·조작·전투·진행 같은 플레이 시스템을 구현할 때",
       "duties": [
@@ -87,7 +87,7 @@
     },
     {
       "id": "engine-programmer", "dept": "dev", "name": "엔진·툴 프로그래머",
-      "engine": "glm", "model": "glm-5.3", "effort": "max",
+      "tier": 2,
       "reports_to": "tech-director",
       "when": "엔진 확장·빌드 파이프라인·에디터 툴·성능 최적화 작업이 필요할 때",
       "duties": [
@@ -101,7 +101,7 @@
     },
     {
       "id": "ui-programmer", "dept": "dev", "name": "UI 프로그래머",
-      "engine": "glm", "model": "glm-5.3", "effort": "high",
+      "tier": 2,
       "reports_to": "tech-director",
       "when": "메뉴·HUD·인벤토리·설정 같은 UI 화면과 입력 흐름을 구현할 때",
       "duties": [
@@ -115,7 +115,7 @@
     },
     {
       "id": "art-director", "dept": "art", "name": "아트 디렉터",
-      "engine": "claude", "model": "sonnet",
+      "engine": "claude", "tier": 3,
       "reports_to": "director",
       "when": "비주얼 방향·화풍 기준·에셋 명세를 정하거나 생성물의 품질을 판정할 때",
       "duties": [
@@ -130,7 +130,7 @@
     },
     {
       "id": "prompt-artist", "dept": "art", "name": "생성 프롬프트 아티스트",
-      "engine": "claude", "model": "sonnet", "tools": ["higgsfield"],
+      "engine": "claude", "tier": 3, "tools": ["higgsfield"],
       "reports_to": "art-director",
       "when": "컨셉 아트·캐릭터·환경·아이콘 같은 이미지·영상·3D 에셋을 생성할 때",
       "duties": [
@@ -144,7 +144,7 @@
     },
     {
       "id": "asset-lister", "dept": "art", "name": "프롬프트 변형·에셋 목록",
-      "engine": "glm", "model": "glm-5.3-flash", "effort": "low",
+      "tier": 1,
       "reports_to": "art-director",
       "when": "한 프롬프트의 변형(각도·시간대·색) 목록이나 필요 에셋 목록을 뽑을 때",
       "duties": [
@@ -158,7 +158,7 @@
     },
     {
       "id": "audio-director", "dept": "sound", "name": "오디오 디렉터",
-      "engine": "claude", "model": "sonnet",
+      "engine": "claude", "tier": 3,
       "reports_to": "director",
       "when": "사운드 콘셉트·음악 방향·믹스 기준을 정하거나 사운드 품질을 판정할 때",
       "duties": [
@@ -173,7 +173,7 @@
     },
     {
       "id": "sound-designer", "dept": "sound", "name": "사운드 디자이너",
-      "engine": "claude", "model": "sonnet", "tools": ["higgsfield"],
+      "engine": "claude", "tier": 3, "tools": ["higgsfield"],
       "reports_to": "audio-director",
       "when": "효과음·환경음·음성·음악을 생성해 큐에 쓸 에셋을 만들 때",
       "duties": [
@@ -187,7 +187,7 @@
     },
     {
       "id": "audio-programmer", "dept": "sound", "name": "오디오 프로그래머",
-      "engine": "glm", "model": "glm-5.3", "effort": "high",
+      "tier": 2,
       "reports_to": "audio-director",
       "when": "오디오 이벤트 연결·오디오 매니저·볼륨 설정을 구현할 때",
       "duties": [
@@ -201,7 +201,7 @@
     },
     {
       "id": "cue-sheet", "dept": "sound", "name": "사운드 큐 시트·에셋 목록",
-      "engine": "glm", "model": "glm-5.3-flash", "effort": "low",
+      "tier": 1,
       "reports_to": "audio-director",
       "when": "장면·이벤트에 필요한 사운드 큐 시트와 에셋 목록을 정리할 때",
       "duties": [
@@ -215,7 +215,7 @@
     },
     {
       "id": "qa-lead", "dept": "qa", "name": "QA 리드",
-      "engine": "claude", "model": "sonnet",
+      "engine": "claude", "tier": 3,
       "reports_to": "director",
       "when": "테스트 계획 수립·버그 심각도 판정·릴리스 품질 판단이 필요할 때",
       "duties": [
@@ -230,7 +230,7 @@
     },
     {
       "id": "test-writer", "dept": "qa", "name": "테스트 작성·로그 조사",
-      "engine": "glm", "model": "glm-5.3", "effort": "high",
+      "tier": 2,
       "reports_to": "qa-lead",
       "when": "테스트 케이스 작성·플레이 로그·크래시 로그 조사가 필요할 때",
       "duties": [
@@ -245,7 +245,7 @@
     },
     {
       "id": "marketing-lead", "dept": "marketing", "name": "마케팅 리드",
-      "engine": "claude", "model": "opus",
+      "engine": "claude", "tier": 4,
       "reports_to": "director",
       "when": "포지셔닝·타깃·출시 계획을 정하거나 마케팅 방향·예산 배분을 결정할 때",
       "duties": [
@@ -260,7 +260,7 @@
     },
     {
       "id": "market-researcher", "dept": "marketing", "name": "시장·경쟁작 조사",
-      "engine": "claude", "model": "sonnet", "tools": ["websearch"],
+      "engine": "claude", "tier": 3, "tools": ["websearch"],
       "reports_to": "marketing-lead",
       "when": "시장 규모·경쟁작·가격 정책·트렌드 조사가 필요할 때",
       "duties": [
@@ -274,7 +274,7 @@
     },
     {
       "id": "copywriter", "dept": "marketing", "name": "카피라이터",
-      "engine": "claude", "model": "sonnet",
+      "engine": "claude", "tier": 3,
       "reports_to": "marketing-lead",
       "when": "스토어 페이지·보도 자료·패치 노트 등 대외 문안이 필요할 때",
       "duties": [
@@ -288,7 +288,7 @@
     },
     {
       "id": "trailer-producer", "dept": "marketing", "name": "트레일러·광고 소재 제작",
-      "engine": "claude", "model": "sonnet", "tools": ["higgsfield"],
+      "engine": "claude", "tier": 3, "tools": ["higgsfield"],
       "reports_to": "marketing-lead",
       "when": "트레일러·광고용 이미지·영상 소재를 제작할 때",
       "duties": [
@@ -302,7 +302,7 @@
     },
     {
       "id": "social-writer", "dept": "marketing", "name": "SNS·커뮤니티 게시물 작성",
-      "engine": "glm", "model": "glm-5.3-flash", "effort": "low",
+      "tier": 1,
       "reports_to": "marketing-lead",
       "when": "SNS·커뮤니티 게시물과 그 현지화 변형이 여러 건 필요할 때",
       "duties": [
@@ -316,7 +316,7 @@
     },
     {
       "id": "producer", "dept": "ops", "name": "프로듀서",
-      "engine": "claude", "model": "haiku",
+      "tier": 1,
       "reports_to": "director",
       "when": "일정 정리·백로그 우선순위·마일스톤 관리·상태 요약이 필요할 때",
       "duties": [
@@ -326,11 +326,11 @@
         "지연·블로커를 조기에 디렉터에게 보고한다"
       ],
       "outputs": ["docs/production/backlog.md", "docs/production/roadmap.md", "docs/production/decisions/*.md"],
-      "brief": "docs/production/의 기존 백로그·로드맵을 먼저 읽는다. 형식이 있으면 그 형식을 유지한다.\n일하는 순서: ① 상태를 수집한다(git log·문서·디렉터 지시).\n② 백로그 항목을 상태·담당 역할 id·예상 크기와 함께 갱신한다.\n③ 마감 임박·블로커·의존 관계를 맨 위에 표시한다.\n④ 결정 사항은 결정 기록(무엇을·누가·언제까지, 날짜)으로 남긴다.\n⑤ 짧은 상태 요약을 디렉터에게 보고한다.\n품질 기준: 일정은 확정과 추정을 구분해 표기한다. 우선순위는 디렉터 결정을 기록·반영만 한다.\n넘겨받는 상대: 디렉터(우선순위). 넘기는 상대: doc-writer(문서 정리·현지화).\n하지 말 것: 우선순위를 임의로 바꾸지 않는다. 코드를 고치지 않는다."
+      "brief": "docs/production/의 기존 백로그·로드맵을 먼저 읽는다. 형식이 있으면 그 형식을 유지한다.\n일하는 순서: ① 상태를 수집한다(git log·문서·디렉터 지시).\n② 백로그 항목을 상태·담당 역할 id·예상 크기와 함께 갱신한다.\n③ 마감 임박·블로커·의존 관계를 맨 위에 표시한다.\n④ 결정 사항은 결정 기록(무엇을·누가·언제까지, 날짜)으로 남긴다.\n⑤ 짧은 상태 요약을 디렉터에게 보고한다.\n품질 기준: 일정은 확정과 추정을 구분해 표기한다. 우선순위는 디렉터 결정을 기록·반영만 한다.\n넘겨받는 상대: 디렉터(우선순위). 넘기는 상대: 없음(문서 정리·현지화가 필요하면 doc-writer 요청으로 보고서에 적어 디렉터에게 올린다).\n하지 말 것: 우선순위를 임의로 바꾸지 않는다. 코드를 고치지 않는다."
     },
     {
       "id": "doc-writer", "dept": "ops", "name": "문서·현지화",
-      "engine": "glm", "model": "glm-5.3-flash", "effort": "low",
+      "tier": 1,
       "reports_to": "producer",
       "when": "문서 형식 정리·목차·맞춤법·현지화 번역이 여러 건 필요할 때",
       "duties": [

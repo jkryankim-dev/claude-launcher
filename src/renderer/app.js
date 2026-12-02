@@ -3,7 +3,8 @@
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const MODE = { split: '분담', claude: 'Claude만', glm: 'GLM만' };
+  const MODE = { split: '분담(등급 배정)', claude: 'Claude만(위임 안 함)', glm: 'GLM만(비상구)' };
+  const MODE_SHORT = { split: '분담', claude: 'Claude만', glm: 'GLM만' }; // 목록 행의 좁은 모드 선택용
   const OPENW = { inapp: '런처 안', chat: '채팅(런처 안)', tab: '터미널 탭', window: '새 창', vscode: 'VS Code' };
   const CHAT_OK = typeof api.chatOpen === 'function' && typeof api.onChatEvent === 'function' && typeof api.chatSend === 'function';
   const ICON = { ok: '✓', warn: '!', error: '✕', info: 'i' };
@@ -58,35 +59,128 @@
   // 채팅 API가 없는 앱 버전에서도 같다(기능이 비활성).
   const openWithShown = p => (p.remote || !CHAT_OK) && (p.openWith === 'vscode' || p.openWith === 'chat') ? 'inapp' : p.openWith;
   const openWithOpts = p => Object.entries(OPENW).map(([k, v]) => `<option value="${k}"${k === openWithShown(p) ? ' selected' : ''}${(p.remote || !CHAT_OK) && k === 'chat' ? ' disabled' : ''}${p.remote && k === 'vscode' ? ' disabled' : ''}>${v}</option>`).join('');
+  // ── 등급 배정표(난이도 등급 → 모델·effort). 순수 로직은 lib/tiers.js(TIERUI)
+  const tierDefaults = () => (S && S.tierDefaults) || undefined;
+  const tierPresets = () => (S && S.tierPresets) || [];
+  const tiersOf = d => TIERUI.normalizeTiers(d && d.tiers, tierDefaults());
+  const tierEfforts = model => TIERUI.effortsForModel(model, models('glm'), models('claude'));
+  function tierEffortOptions(list, cur) {
+    const opts = list.slice();
+    if (cur && !opts.includes(cur)) opts.unshift(cur);
+    return `<option value=""${cur ? '' : ' selected'}>기본</option>` + opts.map(e => `<option value="${esc(e)}"${e === cur ? ' selected' : ''}>${esc(e)}</option>`).join('');
+  }
+  function tierModelOptions(groups, cur) {
+    const opt = o => `<option value="${esc(o.id)}"${o.id === cur ? ' selected' : ''}>${esc(o.label)}${o.missing ? ' (목록에 없음)' : ''}</option>`;
+    return groups.filter(g => g.options.length).map(g => `<optgroup label="${esc(g.label)}">${g.options.map(opt).join('')}</optgroup>`).join('');
+  }
+  function tierRowsHTML(d) {
+    const t = tiersOf(d);
+    const groups = TIERUI.modelGroups(models('glm'), models('claude'), TIERUI.TIER_IDS.map(id => t[id].model));
+    const ch = TIERUI.presetChoices(tierPresets(), t, tierDefaults());
+    const rows = TIERUI.TIER_IDS.map(id => {
+      const info = TIERUI.TIER_INFO[id], v = t[id];
+      return `<div class="tier-row" data-tier="${id}"><div class="tier-name"><b>${info.n} ${esc(info.name)}</b><span class="muted">${esc(info.desc)}</span></div>
+<div class="pair"><select data-f="tiers.${id}.model" aria-label="${info.n}등급 ${esc(info.name)} 모델">${tierModelOptions(groups, v.model)}</select>`
+        + `<select data-f="tiers.${id}.effort" aria-label="${info.n}등급 ${esc(info.name)} effort">${tierEffortOptions(tierEfforts(v.model), v.effort)}</select></div></div>`;
+    }).join('');
+    return `<div class="tiers" data-sec="tiers"${TIERUI.sectionsFor(d.mode).tiers ? '' : ' hidden'}>
+<div class="tier-head"><span>등급 배정 (일의 난이도별로 맡을 모델)</span><label class="tier-preset"><span>프리셋</span><select data-f="preset" aria-label="등급 프리셋">${ch.list.map(c => `<option value="${esc(c.id)}"${c.id === ch.selected ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select></label></div>
+${rows}</div>`;
+  }
+  /** 등급 한 줄 요약·툴팁·일치하는 프리셋. 모델 라벨은 카탈로그 라벨을 쓴다 */
+  function tierSumInfo(d) {
+    const t = tiersOf(d);
+    const lab = id => modelLabel(TIERUI.isGlm(id) ? 'glm' : 'claude', id);
+    return { text: TIERUI.tierSummary(t, tierDefaults()), title: TIERUI.tierSummaryLong(t, tierDefaults(), lab), preset: TIERUI.matchPresetId(t, tierPresets(), tierDefaults()) };
+  }
   function profileText(d) {
-    const e = x => (x === 'off' ? '' : ` ${x}`);
-    if (d.mode === 'glm') return `GLM만, ${modelLabel('glm', d.worker.model)}${e(d.worker.effort)}`;
+    const e = x => (!x || x === 'off' ? '' : ` ${x}`);
+    if (d.mode === 'glm') return `GLM만(비상구), ${modelLabel('glm', d.worker.model)}${e(d.worker.effort)}`;
     const main = `${modelLabel('claude', d.main.model)}${e(d.main.effort)}`;
-    return d.mode === 'claude' ? `Claude만, ${main}` : `분담, 메인 ${main} / 작업자 ${modelLabel('glm', d.worker.model)}${e(d.worker.effort)}`;
+    if (d.mode === 'claude') return `Claude만, ${main}`;
+    return `분담, 메인 ${main} / 등급 ${tierSumInfo(d).text}`;
   }
   function profileHTML(d, opts = {}) {
-    return `<div class="grid2">
-<label class="field"><span>모드</span><select data-f="mode">${options(MODE, d.mode)}</select></label>
-<label class="field"><span>열기 방식</span><select data-f="openWith">${openWithOpts(d)}</select></label>
-<div class="field"><span>메인 모델과 effort (Claude 구독)</span>${pairHTML('claude', 'main', d.main)}</div>
-<div class="field"><span>작업자 모델과 effort (GLM, z.ai)</span>${pairHTML('glm', 'worker', d.worker)}</div>
+    const sec = TIERUI.sectionsFor(d.mode);
+    return `<div class="prof">
+<div class="grid2">
+<label class="field"><span>모드</span><select data-f="mode" aria-label="모드">${options(MODE, d.mode)}</select></label>
+<label class="field"><span>열기 방식</span><select data-f="openWith" aria-label="열기 방식">${openWithOpts(d)}</select></label>
+<div class="field" data-sec="main"${sec.main ? '' : ' hidden'}><span>메인 모델과 effort (Claude 구독)</span>${pairHTML('claude', 'main', d.main)}</div>
+<div class="field" data-sec="worker"${sec.worker ? '' : ' hidden'}><span>작업자 모델과 effort (GLM, z.ai — 구독 한도가 바닥났을 때)</span>${pairHTML('glm', 'worker', d.worker)}</div>
 </div>
-${opts.studio ? `<label class="check"><input type="checkbox" data-f="ext.studio"${d.ext && d.ext.studio ? ' checked' : ''}> 확장: 게임 스튜디오 조직도</label>
-<p class="muted">켜면 이 폴더를 열 때 조직도 파일(.studio/, .claude/agents/, CLAUDE.md 구간)을 만듭니다</p>` : ''}`;
+${tierRowsHTML(d)}
+${opts.studio ? `<label class="check"><input type="checkbox" data-f="ext.studio"${d.ext && d.ext.studio ? ' checked' : ''}${sec.studio ? '' : ' disabled'}> 확장: 게임 스튜디오 조직도</label>
+<p class="muted" data-note="studio-off"${sec.studio ? ' hidden' : ''}>조직도는 분담 모드에서만 씁니다</p>
+<p class="muted">켜면 이 폴더를 열 때 조직도 파일(.studio/, .claude/agents/, CLAUDE.md 구간)을 만듭니다. 역할이 일하는 모델은 위 등급 배정표가 정합니다</p>` : ''}</div>`;
   }
+  /** 모드에 안 쓰이는 구역(메인·작업자·등급)도 hidden으로 DOM에 남아 있어서 값이 그대로 읽혀 저장된다 = 잃지 않는다 */
   function readProfile(root) {
     const g = f => { const el = root.querySelector(`[data-f="${f}"]`); return el ? el.value : undefined; };
     const out = { mode: g('mode'), openWith: g('openWith'), main: { model: g('main.model'), effort: g('main.effort') }, worker: { model: g('worker.model'), effort: g('worker.effort') } };
+    if (root.querySelector('[data-f="tiers.t1.model"]')) out.tiers = readTiers(root);
     const ext = root.querySelector('[data-f="ext.studio"]');
-    if (ext) out.ext = { studio: ext.checked }; // 체크칸이 있는 대화상자(프로젝트 편집)에서만 저장한다
+    if (ext) out.ext = { studio: ext.checked }; // 체크칸이 있는 대화상자(프로젝트 편집)에서만 저장한다. 비활성이어도 저장값은 그대로
     return out;
+  }
+  function readTiers(root) {
+    const t = {};
+    for (const id of TIERUI.TIER_IDS) {
+      const m = root.querySelector(`[data-f="tiers.${id}.model"]`), e = root.querySelector(`[data-f="tiers.${id}.effort"]`);
+      t[id] = { model: m ? m.value : '', effort: e ? e.value : '' };
+    }
+    return t;
+  }
+  function syncPreset(prof) {
+    const sel = prof.querySelector('[data-f="preset"]');
+    if (sel) sel.value = TIERUI.presetChoices(tierPresets(), readTiers(prof), tierDefaults()).selected;
+  }
+  function applyMode(prof) {
+    const sec = TIERUI.sectionsFor(prof.querySelector('[data-f="mode"]').value);
+    for (const k of ['main', 'tiers', 'worker']) { const el = prof.querySelector(`[data-sec="${k}"]`); if (el) el.hidden = !sec[k]; }
+    const st = prof.querySelector('[data-f="ext.studio"]');
+    if (st) st.disabled = !sec.studio;
+    const note = prof.querySelector('[data-note="studio-off"]');
+    if (note) note.hidden = sec.studio;
+  }
+  function setTierModel(prof, id, model, effort) {
+    const sel = prof.querySelector(`[data-f="tiers.${id}.model"]`), eff = prof.querySelector(`[data-f="tiers.${id}.effort"]`);
+    if (!sel || !eff) return;
+    if (![...sel.options].some(o => o.value === model)) { // 목록에 없는 모델은 선택지로 추가해 잃지 않는다
+      const glm = TIERUI.isGlm(model);
+      const grp = [...sel.querySelectorAll('optgroup')].find(g => g.label.startsWith('GLM') === glm);
+      const o = document.createElement('option');
+      o.value = model; o.textContent = `${model} (목록에 없음)`;
+      (grp || sel).prepend(o);
+    }
+    sel.value = model;
+    const list = tierEfforts(model);
+    eff.innerHTML = tierEffortOptions(list, TIERUI.fixEffort(model, effort, list));
   }
   function wirePairs(root) {
     root.addEventListener('change', e => {
       const f = e.target.dataset && e.target.dataset.f;
-      if (!f || !f.endsWith('.model')) return;
+      const prof = e.target.closest && e.target.closest('.prof');
+      if (!f || !prof) return;
+      if (f === 'mode') { applyMode(prof); return; }
+      if (f === 'preset') {
+        const t = TIERUI.presetTiers(tierPresets(), e.target.value, tierDefaults());
+        if (t) for (const id of TIERUI.TIER_IDS) setTierModel(prof, id, t[id].model, t[id].effort);
+        return;
+      }
+      if (f.startsWith('tiers.')) {
+        const [, id, part] = f.split('.');
+        if (part === 'model') {
+          const eff = prof.querySelector(`[data-f="tiers.${id}.effort"]`);
+          const list = tierEfforts(e.target.value);
+          eff.innerHTML = tierEffortOptions(list, TIERUI.fixEffort(e.target.value, eff.value, list));
+        }
+        syncPreset(prof);
+        return;
+      }
+      if (!f.endsWith('.model')) return;
       const key = f.split('.')[0];
-      const eff = root.querySelector(`[data-f="${key}.effort"]`);
+      const eff = prof.querySelector(`[data-f="${key}.effort"]`);
       const list = effortsFor(key === 'main' ? 'claude' : 'glm', e.target.value);
       eff.innerHTML = effortOptions(list, pickEffort(list, eff.value));
     });
@@ -117,7 +211,7 @@ ${opts.studio ? `<label class="check"><input type="checkbox" data-f="ext.studio"
   }
   function diffText(diff) {
     const list = diff || [];
-    const t = list.slice(0, 4).map(d => (d.type === 'model' ? `${d.kind === 'glm' ? '작업자' : '메인'} 모델 ${d.id}` : d.type === 'effort' ? `${d.id} effort ${d.efforts.join('/')}` : `${d.id} 빠짐`));
+    const t = list.slice(0, 4).map(d => (d.type === 'model' ? `${d.kind === 'glm' ? 'GLM' : 'Claude'} 모델 ${d.id}` : d.type === 'effort' ? `${d.id} effort ${d.efforts.join('/')}` : `${d.id} 빠짐`));
     return t.join(', ') + (list.length > 4 ? ` 외 ${list.length - 4}개` : '');
   }
   function renderBanner() {
@@ -133,9 +227,16 @@ ${opts.studio ? `<label class="check"><input type="checkbox" data-f="ext.studio"
     el.dataset.key = key;
     el.hidden = false;
   }
+  /** 목록 행(분담 모드)의 작업자 칸: 프리셋 선택 하나 + 등급 한 줄 요약(전체 값은 툴팁). 세부 편집은 편집 대화상자 */
+  function tierCellHTML(p) {
+    const si = tierSumInfo(p);
+    const ch = TIERUI.presetChoices(tierPresets(), tiersOf(p), tierDefaults());
+    const opts = ch.list.map(c => `<option value="${esc(c.id)}"${c.id === ch.selected ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+    return `<div class="tier-cell" title="${esc(si.title)}"><select class="preset" data-f="preset" aria-label="등급 프리셋">${opts}</select><span class="tier-text">${esc(si.text)}</span></div>`;
+  }
   function rowHTML(p) {
     const main = p.mode === 'glm' ? '<div class="na">z.ai 단독 세션</div>' : pairHTML('claude', 'main', p.main);
-    const work = p.mode === 'claude' ? '<div class="na">위임 안 함</div>' : pairHTML('glm', 'worker', p.worker);
+    const work = p.mode === 'claude' ? '<div class="na">위임 안 함</div>' : p.mode === 'glm' ? pairHTML('glm', 'worker', p.worker) : tierCellHTML(p);
     const busy = opening.has(p.id);
     const pathBtn = p.remote
       ? `<button class="path" type="button" disabled title="${esc(p.remoteLabel || p.path)}">${esc(p.remoteLabel || p.path)}<span class="rbadge">원격</span></button>`
@@ -143,7 +244,7 @@ ${opts.studio ? `<label class="check"><input type="checkbox" data-f="ext.studio"
     const studio = p.ext && p.ext.studio ? '<span class="studio-badge" title="게임 스튜디오 조직도 확장 켜짐">스튜디오</span>' : '';
     return `<div class="row ${esc(p.mode)}" data-id="${esc(p.id)}">
 <input type="checkbox" class="sel"${selected.has(p.id) ? ' checked' : ''} aria-label="${esc(p.name)} 선택">
-<div class="proj"><div class="name-line"><span class="name" title="${esc(p.name)}">${esc(p.name)}</span>${studio}<select class="mode" data-f="mode" aria-label="모드">${options(MODE, p.mode)}</select></div>
+<div class="proj"><div class="name-line"><span class="name" title="${esc(p.name)}">${esc(p.name)}</span>${studio}<select class="mode" data-f="mode" aria-label="모드">${options(MODE_SHORT, p.mode)}</select></div>
 ${pathBtn}</div>
 ${main}${work}
 <div class="open"><button class="btn open-btn" data-act="open"${busy ? ' disabled' : ''}>${busy ? '연결 중…' : '열기'}</button><select data-f="openWith" aria-label="열기 방식">${openWithOpts(p)}</select></div>
@@ -212,7 +313,11 @@ ${main}${work}
     const f = e.target.dataset.f;
     if (!f) return;
     const next = JSON.parse(JSON.stringify(p));
-    if (f.includes('.')) {
+    if (f === 'preset') {
+      const t = TIERUI.presetTiers(tierPresets(), e.target.value, tierDefaults());
+      if (!t) { render(); return; } // '직접 설정'은 값을 바꾸지 않는다. 세부 편집은 편집 대화상자에서
+      next.tiers = t;
+    } else if (f.includes('.')) {
       const [a, b] = f.split('.');
       next[a][b] = e.target.value;
       if (b === 'model') next[a].effort = pickEffort(effortsFor(a === 'main' ? 'claude' : 'glm', next[a].model), next[a].effort);
@@ -298,7 +403,7 @@ ${main}${work}
   function openSetup() {
     openDialog(`<form class="dlg-body" id="setup" autocomplete="off">
 <h2>Claude 런처 시작하기</h2>
-<p class="muted">폴더마다 메인(Claude 구독)과 작업자(GLM) 모델을 정해 두고, 클릭 한 번으로 그 설정의 Claude Code를 엽니다.</p>
+<p class="muted">폴더마다 메인(Claude 구독)과 난이도 등급별 작업 모델(GLM·Claude 하위 모델)을 정해 두고, 클릭 한 번으로 그 설정의 Claude Code를 엽니다.</p>
 <h3>1. 환경 점검</h3><div id="setup-checks">${checksHTML()}</div>
 <h3>2. z.ai API 키</h3>
 <label class="field"><span>GLM 위임과 GLM 전용 세션에 씁니다. Windows 계정으로 암호화해 저장합니다. 나중에 설정에서 넣어도 됩니다.</span>
@@ -331,7 +436,7 @@ ${main}${work}
     return { dev: '개발 모드', idle: '확인 전', checking: '확인 중', latest: '최신', downloading: `v${a.version} 받는 중 ${a.percent || 0}%`, ready: `v${a.version} 설치 대기`, error: `오류: ${a.message || ''}` }[a.state] || a.state || '';
   }
   function userModelsHTML() {
-    const rows = ['claude', 'glm'].flatMap(k => (S.config.userModels[k] || []).map(m => `<li><code>${esc(m.id)}</code><span class="muted">${k === 'glm' ? '작업자' : '메인'}, effort ${esc((m.efforts || []).join('/') || '기본')}</span><button type="button" class="btn ghost sm" data-act="rm-model" data-kind="${k}" data-id="${esc(m.id)}">빼기</button></li>`));
+    const rows = ['claude', 'glm'].flatMap(k => (S.config.userModels[k] || []).map(m => `<li><code>${esc(m.id)}</code><span class="muted">${k === 'glm' ? 'GLM' : 'Claude'}, effort ${esc((m.efforts || []).join('/') || '기본')}</span><button type="button" class="btn ghost sm" data-act="rm-model" data-kind="${k}" data-id="${esc(m.id)}">빼기</button></li>`));
     return rows.length ? `<ul class="user-models">${rows.join('')}</ul>` : '';
   }
   function openSettings() {
@@ -355,7 +460,7 @@ ${main}${work}
 <div class="actions"><button type="button" class="btn" data-act="save-settings">설정 저장</button><span class="grow"></span><button type="button" class="btn ghost" data-act="claude-update">Claude Code 업데이트</button><button type="button" class="btn ghost" data-act="reinstall">위임 스킬 다시 설치</button></div></section>
 <section><h3>모델 직접 추가</h3>
 <p class="muted">목록에 아직 없는 모델을 이 PC에서 먼저 쓸 때. 나중에 모델 목록에 같은 이름이 들어오면 그쪽 정보를 씁니다.</p>
-<div class="inline"><select id="m-kind"><option value="glm">작업자 (GLM)</option><option value="claude">메인 (Claude)</option></select><input id="m-id" placeholder="glm-5.4"><input id="m-eff" placeholder="effort, 예: low,high,max"><button type="button" class="btn" data-act="add-model">추가</button></div>
+<div class="inline"><select id="m-kind"><option value="glm">GLM (z.ai)</option><option value="claude">Claude (구독)</option></select><input id="m-id" placeholder="glm-5.4"><input id="m-eff" placeholder="effort, 예: low,high,max"><button type="button" class="btn" data-act="add-model">추가</button></div>
 ${userModelsHTML()}</section>
 </div>`, root => {
       wirePairs(root);

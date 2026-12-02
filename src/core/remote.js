@@ -182,10 +182,19 @@ async function runAgent(remoteInfo, payload, { agentSource, ssh, spawn: spawnFn 
   });
 }
 
+/** 이 프로젝트 세션에 z.ai 키가 필요한가: glm 모드는 항상, 분담은 GLM 배정 등급이 하나라도 있을 때, claude 모드는 아니오 */
+function needsKey(project) {
+  if (!project || project.mode === 'claude') return false;
+  if (project.mode === 'glm') return true;
+  const tiers = require('./tiers'); // 지연 로드(순환 방지 습관)
+  const t = tiers.normalizeTiers(project.tiers, undefined, project.tiers ? null : project.worker);
+  return tiers.TIER_IDS.some(id => tiers.tierProvider(t[id].model) === 'zai');
+}
+
 /** 원격 프로젝트 하나를 열 준비: 파일 동기화 + 세션·키·CLAUDE.md 전송 + 원격 환경 검증 */
 async function prepareOpen(project, { res, sessionExtra, key, ssh, spawn: spawnFn, timeoutMs } = {}) {
   if (!project || !project.remote) throw fail('no-remote', '원격 프로젝트가 아닙니다.');
-  if (project.mode !== 'claude' && !(typeof key === 'string' && key)) throw fail('no-key', 'z.ai 키가 없습니다. 런처 → 설정에서 z.ai 키를 저장한 뒤 다시 여세요.');
+  if (needsKey(project) && !(typeof key === 'string' && key)) throw fail('no-key', 'z.ai 키가 없습니다. 런처 → 설정에서 z.ai 키를 저장한 뒤 다시 여세요.');
   const launch = require('./launch'); // 순환 의존(launch ↔ remote) 방지: 호출 시점에 불러온다
   const session = launch.sessionData(project, sessionExtra);
   delete session.keyFile;
@@ -196,7 +205,7 @@ async function prepareOpen(project, { res, sessionExtra, key, ssh, spawn: spawnF
     launcherFiles: collectFiles(res.runtimeDir, 'runtime'),
     claudeFiles: collectFiles(res.skillDir, 'skills/glm-delegate'),
     claudeMd: typeof res.snippet === 'string' ? { text: res.snippet } : null,
-    key: project.mode === 'claude' ? null : key,
+    key: needsKey(project) ? key : null,
     checkPath: project.path,
   });
   const r = await runAgent(project.remote, payload, { agentSource, ssh, spawn: spawnFn, timeoutMs });
@@ -222,6 +231,6 @@ async function listRemote(remoteInfo, remotePath, { res, ssh, spawn: spawnFn, ti
 
 module.exports = {
   normalizeRemote, target, label, baseName, cleanPath, sameTarget, sshArgs, encodePs, startCommand,
-  sessionSshArgs, findSsh, collectFiles, buildPayload, buildAgentScript, parseAgentOutput, runAgent,
+  sessionSshArgs, needsKey, findSsh, collectFiles, buildPayload, buildAgentScript, parseAgentOutput, runAgent,
   prepareOpen, checkRemote, listRemote,
 };
