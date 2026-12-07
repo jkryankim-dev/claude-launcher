@@ -13,10 +13,10 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/glm-run.test.mjs test/core.test.js test/session.test.mjs test/ptyhost.test.js test/remote.test.js test/studio.test.mjs test/history.test.js test/runs.test.js test/chat.test.js test/bridge.test.js \"src/renderer/lib/*.test.js\"",
+    "test": "node --test test/glm-run.test.mjs test/core.test.js test/session.test.mjs test/ptyhost.test.js test/remote.test.js test/studio.test.mjs test/history.test.js test/runs.test.js test/chat.test.js test/bridge.test.js test/planner.test.js test/planner-host.test.js test/ical.test.js test/planner-view.test.js \"src/renderer/lib/*.test.js\"",
     "dist": "electron-builder --win nsis --publish never",
     "release": "electron-builder --win nsis --publish always",
-    "test:ci": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=test-results.tap test/glm-run.test.mjs test/core.test.js test/session.test.mjs test/ptyhost.test.js test/remote.test.js test/studio.test.mjs test/history.test.js test/runs.test.js test/chat.test.js test/bridge.test.js \"src/renderer/lib/*.test.js\"",
+    "test:ci": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=test-results.tap test/glm-run.test.mjs test/core.test.js test/session.test.mjs test/ptyhost.test.js test/remote.test.js test/studio.test.mjs test/history.test.js test/runs.test.js test/chat.test.js test/bridge.test.js test/planner.test.js test/planner-host.test.js test/ical.test.js test/planner-view.test.js \"src/renderer/lib/*.test.js\"",
     "release:local": "node scripts/release-local.mjs"
   },
   "dependencies": {

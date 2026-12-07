@@ -179,10 +179,19 @@ code, .path-code { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: a
 .ws-tabbar { display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
 .ws-tabbar .tabs { flex: 1; min-width: 0; padding: 8px 0 0; border-bottom: 0; background: none; overflow-y: hidden; }
 .ws-tabbar .icon-btn { margin-bottom: 5px; flex: none; }
+/* 가운데 서랍: 위임 현황·조직도. 접힘은 요약 한 줄, 펼치면 가운데 영역의 최대 45%(내부 스크롤) */
+.ws-drawer { flex: none; display: flex; flex-direction: column; max-height: 45%; background: var(--panel); border-bottom: 1px solid var(--line); }
+.drawer-summary { display: flex; align-items: center; gap: 8px; padding: 5px 12px; border: 0; background: none; cursor: pointer; color: var(--ink-2); font-size: 12px; text-align: left; }
+.drawer-summary:hover { color: var(--ink); background: var(--panel-2); }
+.drawer-summary.dim { color: var(--ink-3); }
+.drawer-summary.dim:hover { color: var(--ink-2); }
+.drawer-summary .chev { font-style: normal; font-size: 10px; color: var(--ink-3); flex: none; }
+.drawer-wrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .ws-body { flex: 1; min-height: 0; display: flex; position: relative; background: var(--bg); }
 .ws-body > .view { flex: 1; min-width: 0; }
 .ws-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 24px; text-align: center; }
 .ws-empty p { margin: 0; }
+.ws-empty .btn { margin-top: 12px; }
 .ws-panel { width: 340px; flex: none; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); min-height: 0; }
 @media (min-width: 640px) { .ws-side[data-collapsed="1"] { display: none; } }
 @media (min-width: 900px) { .ws-panel[data-collapsed="1"] { display: none; } }
@@ -194,10 +203,10 @@ code, .path-code { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: a
   .ws-side { position: absolute; top: 0; left: 0; bottom: 0; z-index: 31; width: min(280px, 86vw); box-shadow: 8px 0 24px rgba(0, 0, 0, .25); }
   .ws-side:not([data-open="1"]) { display: none; }
   .ws-tabbar .icon-btn, .view-switch button { min-width: 40px; min-height: 40px; }
-  .s-item, .menu button, .hist-head .btn { min-height: 44px; }
+  .s-item, .menu button, .hist-head .btn, .drawer-summary { min-height: 44px; }
   .tab { height: 40px; }
   .chat-ta { font-size: 16px; }
-  .chat-status { flex-wrap: wrap; }
+  .chat-status, .chat-head { flex-wrap: wrap; }
 }
 
 /* 탭 줄: 채팅 탭 표식(터미널 탭 스타일 재사용) */
@@ -246,6 +255,21 @@ code, .path-code { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: a
 
 /* ───────── 채팅 화면 ───────── */
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; background: var(--bg); }
+/* 채팅 헤더: 폴더·경로·모드·모델·effort·세션 id·위임 현황 토글 */
+.chat-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 12px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-2); min-width: 0; }
+.chat-head.split { --mc: var(--split); --mbg: var(--split-bg); }
+.chat-head.claude { --mc: var(--claude); --mbg: var(--claude-bg); }
+.chat-head.glm { --mc: var(--glm); --mbg: var(--glm-bg); }
+.chat-head > .dot { margin-left: 0; flex: none; }
+.ch-folder { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 600; font-size: 12.5px; }
+.ch-path { flex: 1 1 80px; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--ink-3); }
+.ch-mode { flex: none; padding: 0 7px; border-radius: 999px; background: var(--mbg); color: var(--mc); font-weight: 600; font-size: 10.5px; line-height: 16px; }
+.ch-model { flex: none; font: 11px var(--mono); color: var(--ink-2); }
+.ch-sid { border: 0; background: none; cursor: pointer; color: var(--ink-3); font: 11px var(--mono); padding: 2px 4px; border-radius: 4px; flex: none; }
+.ch-sid:hover { background: var(--panel-2); color: var(--ink); }
+.ch-remote { flex: none; display: inline-block; padding: 0 6px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font: 600 10px/15px var(--font); vertical-align: 1px; }
+.chat-head .chat-runs { flex: none; }
+.cr-count { display: inline-flex; align-items: center; justify-content: center; min-width: 15px; height: 15px; padding: 0 4px; margin-left: 4px; border-radius: 999px; background: var(--accent); color: var(--panel); font-size: 10px; line-height: 1; }
 .chat-list { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 8px; display: flex; flex-direction: column; gap: 10px; }
 .chat-fold { align-self: center; margin-bottom: 4px; padding: 6px 14px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel); cursor: pointer; color: var(--ink-2); font-size: 12px; }
 .chat-fold:hover { color: var(--ink); }
@@ -372,7 +396,7 @@ code, .path-code { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: a
 .chat-stat { flex: 1 1 60px; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-reopen { display: flex; gap: 10px; align-items: center; }
 
-/* ───────── 오른쪽 패널: 위임 현황·조직도 ───────── */
+/* ───────── 가운데 서랍(#ws-drawer) 안: 위임 현황·조직도 ───────── */
 .panel-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .panel-tabs { display: flex; gap: 2px; flex: 1; min-width: 0; }
 .panel-tabs button { border: 0; background: none; padding: 5px 10px; border-radius: 6px; cursor: pointer; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }

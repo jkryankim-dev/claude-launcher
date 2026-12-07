@@ -1,0 +1,131 @@
+/* ───────── 플래너 패널(일정·메모): planner.js가 그리는 .pl- 영역 ─────────
+   색·글자 크기는 styles.css의 변수와 오른쪽 패널(.panel-*) 톤에 맞춘다. 수정은 .pl- 클래스 안에서만. */
+.pl-root { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+
+/* 상단: 범위 탭(전역/이 폴더) + 기능 탭(일정/메모) */
+.pl-top { display: flex; gap: 2px; padding: 6px 8px 4px; flex: none; }
+.pl-scope { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); cursor: pointer; color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-scope:hover { color: var(--ink); border-color: var(--ink-3); }
+.pl-scope.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.pl-scope:disabled { opacity: .45; cursor: default; }
+.pl-scope:disabled:hover { color: var(--ink-2); border-color: var(--line); }
+.pl-ftabs { display: flex; gap: 2px; padding: 0 8px 6px; border-bottom: 1px solid var(--line); flex: none; }
+.pl-ftab { border: 0; background: none; padding: 3px 10px; border-radius: 6px; cursor: pointer; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.pl-ftab:hover { color: var(--ink); background: var(--panel-2); }
+.pl-ftab[aria-selected="true"] { background: var(--panel-2); color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* 본문 */
+.pl-body { flex: 1; min-height: 0; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.pl-tasks, .pl-memos { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.pl-note { margin: 6px 2px; font-size: 12.5px; }
+.pl-form-err { color: var(--err); font-size: 12px; margin: 0; }
+
+/* 구글 캘린더 섹션(접이식) */
+.pl-cal { border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); flex: none; }
+.pl-cal summary { display: flex; align-items: center; gap: 6px; padding: 6px 10px; cursor: pointer; font-size: 12.5px; font-weight: 600; list-style: none; }
+.pl-cal summary::-webkit-details-marker { display: none; }
+.pl-cal summary::before { content: '▸'; color: var(--ink-3); font-size: 10px; transition: transform .12s; }
+.pl-cal[open] > summary::before { transform: rotate(90deg); }
+.pl-cal summary .pl-cal-when { color: var(--ink-3); font-weight: 400; font-size: 11.5px; }
+.pl-cal-body { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.pl-cal-desc { margin: 0; font-size: 11.5px; color: var(--ink-2); line-height: 1.5; }
+.pl-cal-row { display: flex; gap: 6px; align-items: center; }
+.pl-cal-row input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); }
+.pl-cal-events { display: flex; flex-direction: column; gap: 2px; }
+.pl-cal-day { padding: 4px 2px 1px; color: var(--ink-3); font-size: 11px; font-weight: 600; }
+.pl-cal-ev { display: flex; gap: 6px; align-items: baseline; padding: 2px 2px; font-size: 12px; }
+.pl-cal-ev .pl-cal-time { flex: none; min-width: 34px; color: var(--ink-3); font-size: 11.5px; }
+.pl-cal-ev .pl-cal-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-cal-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.pl-cal-actions .muted { flex: 1; min-width: 0; font-size: 11px; }
+
+/* 빠른 추가 입력줄 */
+.pl-quick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: none; }
+.pl-qa-title { flex: 1 1 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); }
+.pl-quick input[type=date], .pl-quick input[type=time] { height: 28px; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); min-width: 0; }
+.pl-qa-date { flex: 1 1 104px; width: 104px; }
+.pl-qa-time { flex: 0 1 88px; width: 88px; }
+.pl-qa-remind { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+
+/* 할 일 목록 그룹 */
+.pl-groups { display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.pl-g-h { display: flex; align-items: center; gap: 6px; padding: 8px 2px 2px; color: var(--ink-3); font-size: 11.5px; font-weight: 600; }
+.pl-g-h.overdue { color: var(--err); }
+.pl-g-toggle { border: 0; background: none; padding: 0; cursor: pointer; color: inherit; font: inherit; }
+.pl-g-toggle:hover { text-decoration: underline; }
+
+/* 항목 한 줄(할 일·캘린더 일정) */
+.pl-item { position: relative; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; }
+.pl-item:hover { background: var(--panel-2); }
+.pl-item .pl-chk { flex: none; margin: 0; }
+.pl-item .pl-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; cursor: pointer; }
+.pl-item.done .pl-title { color: var(--ink-3); text-decoration: line-through; cursor: pointer; }
+.pl-item.over .pl-due { color: var(--err); font-weight: 600; }
+.pl-item .pl-due { flex: none; color: var(--ink-3); font-size: 11.5px; white-space: nowrap; }
+.pl-item .pl-ico { flex: none; font-style: normal; font-size: 11px; color: var(--ink-3); }
+.pl-item .pl-badge { flex: none; display: inline-block; padding: 0 5px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font: 600 10px/15px var(--font); vertical-align: 1px; }
+.pl-item.event { border-left: 2px solid var(--accent); padding-left: 6px; }
+.pl-item.event .pl-title { cursor: default; color: var(--ink-2); }
+.pl-item.event .pl-ev-ico { flex: none; font-size: 11px; opacity: .8; }
+.pl-more { flex: none; width: 22px; height: 22px; border: 0; background: none; border-radius: 4px; cursor: pointer; color: var(--ink-3); font-size: 14px; line-height: 1; opacity: .55; }
+.pl-more:hover { opacity: 1; background: var(--panel); color: var(--ink); }
+
+/* 구글 캘린더 등록 진행 표시(스피너) */
+.pl-busy { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3); font-size: 11.5px; white-space: nowrap; }
+.pl-spin { flex: none; width: 9px; height: 9px; border: 2px solid var(--line-2); border-top-color: var(--accent); border-radius: 50%; animation: pl-rotate .8s linear infinite; }
+@keyframes pl-rotate { to { transform: rotate(360deg); } }
+
+/* 항목 메뉴(⋯) */
+.pl-menu { position: absolute; right: 2px; top: calc(100% - 2px); z-index: 6; min-width: 150px; display: flex; flex-direction: column; padding: 4px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); }
+.pl-menu button { border: 0; background: none; text-align: left; padding: 7px 10px; border-radius: 6px; cursor: pointer; color: var(--ink); font-size: 12.5px; }
+.pl-menu button:hover { background: var(--panel-2); }
+.pl-menu button.armed { color: var(--err); font-weight: 600; }
+.pl-menu button[aria-disabled="true"], .pl-menu button:disabled { opacity: .45; cursor: default; }
+.pl-menu button[aria-disabled="true"]:hover, .pl-menu button:disabled:hover { background: none; }
+
+/* 편집 폼 단추 비활성(due 없는 캘린더 등록·등록 진행 중) */
+.pl-edit .btn[aria-disabled="true"], .pl-edit .btn:disabled { opacity: .45; cursor: default; }
+.pl-edit .btn[aria-disabled="true"]:hover, .pl-edit .btn:disabled:hover { background: transparent; border-color: transparent; }
+
+/* 인라인 편집 폼 */
+.pl-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel-2); }
+.pl-edit input[type=text] { height: 28px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); width: 100%; }
+.pl-edit textarea { width: 100%; min-height: 44px; padding: 5px 8px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); font: 12.5px/1.5 var(--font); resize: vertical; }
+.pl-edit input[type=date], .pl-edit input[type=time] { height: 28px; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); min-width: 0; flex: 1; }
+.pl-edit select { height: 28px; font-size: 12px; }
+.pl-e-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.pl-e-row label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.pl-e-btns { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+/* 두 번 클릭 삭제(확인 상태) */
+.pl-del.armed { background: var(--err-bg); color: var(--err); border-color: transparent; font-weight: 600; }
+
+/* 메모 */
+.pl-memo-head { display: flex; gap: 6px; align-items: center; flex: none; }
+.pl-memo-head .btn { flex: none; }
+.pl-memo-search { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); }
+.pl-memo-list { display: flex; flex-direction: column; gap: 1px; min-height: 0; }
+.pl-memo-item { display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left; padding: 5px 8px; border: 0; background: none; border-radius: 8px; cursor: pointer; color: var(--ink); }
+.pl-memo-item:hover { background: var(--panel-2); }
+.pl-memo-item.cur { background: var(--accent-bg); }
+.pl-memo-title { display: flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; min-width: 0; }
+.pl-memo-title .pl-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-memo-title .pl-pin { flex: none; color: var(--warn); font-size: 11px; }
+.pl-memo-meta { color: var(--ink-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-memo-edit { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); flex: none; }
+.pl-me-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.pl-me-title { flex: 1; min-width: 80px; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-me-stat { color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+.pl-me-stat.saved { color: var(--ok); }
+.pl-me-ta { width: 100%; min-height: 140px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); font: 12.5px/1.6 var(--font); resize: vertical; }
+.pl-me-ta:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* 항목 강조(포커스 이벤트) */
+@keyframes pl-flash { 0% { background: var(--accent-bg); } 100% { background: transparent; } }
+.pl-flash { animation: pl-flash 1.8s ease-out 2; border-radius: 6px; }
+
+/* 패널 안 토스트 */
+.pl-toast { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 10; max-width: calc(100% - 16px); padding: 7px 12px; border-radius: 8px; background: var(--ink); color: var(--panel); font-size: 12px; box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.pl-toast.err { background: var(--err-bg); color: var(--err); border: 1px solid var(--err); }
+.pl-toast.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); }
+.pl-toast.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok); }

@@ -715,6 +715,7 @@ ${connField}
     onClosed: id => WS.removeChat(id),
     onState: (c, t) => { WS.chatState(c, t); if (t === 'result') WS.onChatResult(); },
     openTerm: (p, sid) => WS.openTerm(p, sid),
+    toggleRuns: () => WS.toggleDrawer(), // 채팅 헤더의 위임 현황 버튼 → 가운데 서랍
   });
   WS.init({ esc, toast, errMsg, projects: () => (S && S.config ? S.config.projects : []) });
   $('#view-switch').addEventListener('click', e => {

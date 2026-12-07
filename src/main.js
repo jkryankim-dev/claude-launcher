@@ -4,7 +4,7 @@
  * 폴더마다 메인(Claude 구독)·작업자(GLM) 모델과 effort를 저장하고, 클릭하면 그 설정으로
  * Windows Terminal에서 Claude Code를 연다. 앱·위임 스킬·모델 목록은 GitHub에서 스스로 업데이트한다.
  */
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, net } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -28,6 +28,7 @@ const { zaiRate } = require('./core/rate');
 const { createHost } = require('./core/ptyhost');
 const { createChatHost } = require('./core/chat');
 const { createBridge } = require('./core/bridge');
+const { createPlannerHost, subscriptionEnv } = require('./core/planner-host');
 const pkg = require('../package.json');
 
 // 개발 실행(npm start)에서만: CLAUDE_LAUNCHER_HOME으로 데이터 폴더를 바꿔 설치된 런처와 동시에 띄울 수 있다(중복 실행 잠금이 폴더 기준).
@@ -42,6 +43,8 @@ const P = {
   catalogCache: path.join(HOME, 'catalog.json'),
   bundledCatalog: path.join(RES, 'catalog.json'),
   keyFile: path.join(HOME, 'zai-key.dpapi'),
+  plannerFile: path.join(HOME, 'planner.json'),
+  calendarFile: path.join(HOME, 'calendar-ics.dpapi'),
   runtime: path.join(HOME, 'runtime'),
   bundledRuntime: path.join(RES, 'runtime'),
   bundledSkill: path.join(RES, 'skills', 'glm-delegate'),
@@ -64,6 +67,8 @@ let ptyModule; // @lydell/node-pty (처음 쓸 때 불러옴)
 let ptyError = '';
 let chatHost = null; // 런처 안 채팅 세션(앱에 하나)
 let bridge = null; // IPC 본문(history/runs/studio/chat)
+let plannerHost = null; // 플래너(할 일·메모)·구글 캘린더 호스트
+let plannerTimer = null; // 마감 알림 tick(30초)
 let startSessionMod = null; // runtime/start-session.mjs(buildChatSession — 처음 쓸 때 동적 import)
 let studioMod = null; // runtime/studio.mjs(ensureStudio·validateOrg)
 let allowClose = false;
@@ -310,6 +315,110 @@ function closeChats() {
   if (bridge) bridge.closeAll();
 }
 
+// ───────── 플래너(할 일·메모)·구글 캘린더 ─────────
+const CAL_MAX_BYTES = 5 * 1024 * 1024;
+const CAL_TOOLS = ['mcp__claude_ai_Google_Calendar__create_event', 'mcp__claude_ai_Google_Calendar__list_calendars'];
+/** iCal 주소 받기. 오류 문구에는 주소(비밀값)를 절대 넣지 않는다. */
+async function fetchIcalText(url, { timeoutMs = 15000 } = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    let res;
+    try { res = await net.fetch(url, { signal: ac.signal, headers: { accept: 'text/calendar, text/plain, */*' } }); }
+    catch { throw new Error(ac.signal.aborted ? '시간이 초과되었습니다' : '네트워크 오류'); }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    let buf;
+    try { buf = await res.arrayBuffer(); } catch { throw new Error(ac.signal.aborted ? '시간이 초과되었습니다' : '네트워크 오류'); }
+    if (buf.byteLength > CAL_MAX_BYTES) throw new Error('응답이 5MB를 넘습니다');
+    return new TextDecoder('utf-8').decode(buf);
+  } finally { clearTimeout(timer); }
+}
+/** 마감 알림. 클릭하면 메인 창을 앞으로 띄우고 렌더러에 포커스 이벤트를 보낸다. */
+function plannerNotify(d) {
+  if (!Notification.isSupported()) return;
+  try {
+    const n = new Notification({ title: String(d.title || '할 일'), body: String(d.body || '') });
+    n.on('click', () => {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        win.webContents.send('planner:focus-task', d.taskId);
+      }
+    });
+    n.show();
+  } catch { /* 알림 채널 실패가 tick을 죽이지 않는다 */ }
+}
+/** 구글 캘린더 쓰기 한 번짜리 SDK 질의(사용자 Claude 구독으로만 과금). 결과 텍스트를 돌려준다. */
+async function runCalendarAgent(prompt, { signal } = {}) {
+  const mod = await import('@anthropic-ai/claude-agent-sdk');
+  const query = mod.query || (mod.default && mod.default.query);
+  if (typeof query !== 'function') throw new Error('Agent SDK에 query가 없습니다');
+  const claudePath = claudebin.resolveNative();
+  if (!claudePath) throw new Error('claude 실행 파일을 찾을 수 없습니다. Claude Code(네이티브 설치)를 확인하세요');
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    const q = query({
+      prompt,
+      options: {
+        model: 'haiku',
+        maxTurns: 6,
+        allowedTools: CAL_TOOLS,
+        canUseTool: async toolName => (CAL_TOOLS.includes(toolName)
+          ? { behavior: 'allow' }
+          : { behavior: 'deny', message: '이 세션에서는 구글 캘린더 도구만 쓸 수 있습니다' }),
+        settingSources: [], // 사용자·프로젝트 설정(CLAUDE.md·훅)이 끼지 않게 최소로
+        cwd: os.homedir(),
+        env: subscriptionEnv(cleanEnv(process.env)), // API 키·기본 모델·GLM 변수를 지운 환경 — 구독 과금 보장
+        pathToClaudeCodeExecutable: claudePath,
+        abortController: ac,
+      },
+    });
+    let texts = '';
+    let lastResult = '';
+    for await (const m of q) {
+      if (m && m.type === 'assistant' && m.message && Array.isArray(m.message.content)) {
+        for (const b of m.message.content) if (b && b.type === 'text' && typeof b.text === 'string') texts += b.text + '\n';
+      } else if (m && m.type === 'result' && typeof m.result === 'string') {
+        lastResult = m.result;
+      }
+    }
+    return lastResult || texts;
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+function plannerApi() {
+  if (!plannerHost) {
+    plannerHost = createPlannerHost({
+      file: P.plannerFile,
+      now: () => new Date(),
+      fetchText: fetchIcalText,
+      readSecret: () => secrets.loadKey(P.calendarFile),
+      writeSecret: url => secrets.saveKey(P.calendarFile, url),
+      deleteSecret: () => secrets.deleteKey(P.calendarFile),
+      notify: plannerNotify,
+      onChange: s => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('planner:changed', s); },
+      runAgent: runCalendarAgent,
+    });
+  }
+  return plannerHost;
+}
+function startPlannerTicks() {
+  try { plannerApi().tick(); } catch (e) { console.error('planner tick', e); } // 시작 직후 한 번
+  plannerTimer = setInterval(() => {
+    try { plannerApi().tick(); } catch (e) { console.error('planner tick', e); }
+  }, 30 * 1000);
+}
+function stopPlannerTicks() {
+  if (plannerTimer) { clearInterval(plannerTimer); plannerTimer = null; }
+}
+
 // ───────── 도구 ─────────
 async function toolGlmCheck() {
   const c = loadCfg();
@@ -550,7 +659,10 @@ function registerIpc() {
     saveCfg(c);
     return getState();
   });
-  h('term:open', (pid, cols, rows, resume) => termOpen(pid, cols, rows, resume));
+  // 렌더러(terminal.js)는 contextBridge 함수의 length가 0이라 객체 형식 { projectId, cols, rows, resume }으로 보낸다. 두 형식 모두 받는다
+  h('term:open', (pid, cols, rows, resume) => (pid && typeof pid === 'object'
+    ? termOpen(pid.projectId, pid.cols, pid.rows, pid.resume)
+    : termOpen(pid, cols, rows, resume)));
   h('term:attach', id => (ptyHost ? ptyHost.attach(id) : null));
   h('term:kill', id => (ptyHost ? ptyHost.kill(id) : false));
   h('term:list', () => (ptyHost ? ptyHost.list() : []));
@@ -576,6 +688,15 @@ function registerIpc() {
   hs('chat:setPermissionMode', (chatId, mode) => B().chatSetPermissionMode(chatId, mode));
   hs('chat:commands', chatId => B().chatCommands(chatId));
   hs('chat:list', () => B().chatList());
+  // 플래너(할 일·메모)·구글 캘린더 — 던지지 않는 핸들러
+  const PH = () => plannerApi();
+  h('planner:get', () => PH().get());
+  hs('planner:apply', (op, ...args) => PH().apply(op, ...args));
+  hs('calendar:status', () => PH().status());
+  hs('calendar:setUrl', url => PH().setUrl(url));
+  hs('calendar:events', d => PH().events(d));
+  hs('calendar:refresh', () => PH().refresh());
+  hs('calendar:addTask', taskId => PH().addTaskToCalendar(taskId));
 }
 
 // ───────── 창·수명 ─────────
@@ -602,7 +723,7 @@ function createWindow(note) {
 function start() {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { if (ptyHost) ptyHost.killAll(); closeChats(); });
+  app.on('before-quit', () => { if (ptyHost) ptyHost.killAll(); closeChats(); stopPlannerTicks(); });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     fs.mkdirSync(HOME, { recursive: true });
@@ -611,6 +732,7 @@ function start() {
     createWindow(versionNote());
     setupUpdater();
     refreshChecks();
+    startPlannerTicks();
     setTimeout(() => { checkUpdates(false).catch(() => {}); }, 4000);
     setInterval(() => { checkUpdates(false).catch(() => {}); }, 6 * 3600e3);
   });

@@ -1,5 +1,5 @@
 'use strict';
-/* global api, MD, FMT */
+/* global api, MD, FMT, WSTAB */
 // 런처 안 채팅: 탭 하나가 대화 세션 하나. 실제 세션은 메인 프로세스의 채팅 호스트(SDK)가 돌리고
 // 이벤트(api.onChatEvent)를 받아 그린다. 탭 줄·사이드바는 workspace.js가 담당한다.
 window.ChatUI = (() => {
@@ -32,6 +32,17 @@ window.ChatUI = (() => {
     root.hidden = true;
     $('#ws-body').appendChild(root);
     root.innerHTML = `
+<div class="chat-head">
+  <i class="dot split"></i>
+  <span class="ch-folder"></span>
+  <span class="ch-path"></span>
+  <span class="ch-mode"></span>
+  <span class="ch-model"></span>
+  <button type="button" class="ch-sid" title="세션 id 복사" hidden></button>
+  <span class="ch-remote" hidden>원격</span>
+  <span class="grow"></span>
+  <button type="button" class="btn ghost sm chat-runs">위임 현황<span class="cr-count" hidden></span></button>
+</div>
 <div class="chat-list" role="log" aria-live="polite"><button type="button" class="chat-fold" hidden></button></div>
 <button type="button" class="chat-jump" hidden>새 메시지 ↓</button>
 <div class="chat-bottom">
@@ -60,11 +71,13 @@ window.ChatUI = (() => {
     const c = {
       id: chatId, projectId: project.id, project, title: title || '',
       el: root,
+      headDot: $('.chat-head > .dot', root), headFolder: $('.ch-folder', root), headPath: $('.ch-path', root),
+      headMode: $('.ch-mode', root), headModel: $('.ch-model', root), headSid: $('.ch-sid', root), headRemote: $('.ch-remote', root),
       list: $('.chat-list', root), ta: $('.chat-ta', root), sendBtn: $('.chat-send', root), stopBtn: $('.chat-stop', root),
       imgsEl: $('.chat-imgs', root), acEl: $('.chat-ac', root), modelSel: $('.chat-model', root), permSel: $('.chat-perm', root),
       sidBtn: $('.chat-sid', root), statEl: $('.chat-stat', root), jumpBtn: $('.chat-jump', root),
       foldBtn: $('.chat-fold', root), reopenBar: $('.chat-reopen', root),
-      sessionId: null, model: null, permissionMode: null, busy: false, closed: false,
+      sessionId: null, model: null, permissionMode: null, cwd: null, deleted: false, busy: false, closed: false,
       thinking: null, stream: null,
       tools: new Map(), agents: new Map(), reqs: new Map(),
       images: [], commands: null, cmdLoading: false,
@@ -73,7 +86,34 @@ window.ChatUI = (() => {
     };
     wire(c);
     chats.set(chatId, c);
+    renderHead(c);
     return c;
+  }
+
+  // ── 채팅 헤더: 폴더·경로·모드·모델·effort·세션 id. init 이벤트의 실제 값(cwd·model)을 우선한다
+  function renderHead(c) {
+    const p = c.project || {};
+    const head = c.headDot ? c.headDot.parentElement : null;
+    if (!head) return;
+    const mode = p.mode || 'split';
+    const folder = c.deleted ? '(삭제된 폴더)' : (p.name || '');
+    const projPath = p.remote ? (p.remoteLabel || p.path || '') : (p.path || '');
+    const path = c.cwd || projPath;
+    const pair = p.mode === 'glm' ? (p.worker || {}) : (p.main || {});
+    const model = c.model || pair.model || '';
+    const effort = pair.effort && pair.effort !== 'off' ? pair.effort : '';
+    head.className = `chat-head ${mode}`;
+    c.headDot.className = `dot ${mode}`;
+    c.headFolder.textContent = folder;
+    c.headFolder.title = WSTAB.tabTooltip({ folder, title: c.title, path, mode, model, effort, remote: !!p.remote });
+    c.headPath.textContent = path;
+    c.headPath.title = path;
+    c.headMode.textContent = WSTAB.modeLabel(mode);
+    c.headModel.textContent = [model ? (window.FMT ? FMT.shortModel(model) : model) : '', effort].filter(Boolean).join(' · ');
+    c.headSid.textContent = String(c.sessionId || '').slice(0, 8);
+    c.headSid.hidden = !c.sessionId;
+    c.headSid.title = `세션 id 복사: ${c.sessionId || ''}`;
+    c.headRemote.hidden = !p.remote;
   }
 
   // ── 스크롤·접기
@@ -663,7 +703,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     c.foldBtn.addEventListener('click', () => unfold(c));
     c.modelSel.addEventListener('change', async () => {
       const r = await safe(() => api.chatSetModel(c.id, c.modelSel.value));
-      if (r && r.ok) c.model = c.modelSel.value;
+      if (r && r.ok) { c.model = c.modelSel.value; renderHead(c); }
       else syncModelSel(c);
     });
     c.permSel.addEventListener('change', async () => {
@@ -676,8 +716,12 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     c.sidBtn.addEventListener('click', () => {
       if (c.sessionId) navigator.clipboard.writeText(c.sessionId).then(() => deps.toast('세션 id를 복사했습니다')).catch(() => {});
     });
+    c.headSid.addEventListener('click', () => {
+      if (c.sessionId) navigator.clipboard.writeText(c.sessionId).then(() => deps.toast('세션 id를 복사했습니다')).catch(() => {});
+    });
     $('.chat-toterm', c.el).addEventListener('click', () => toTerm(c));
     $('.chat-reopen-btn', c.reopenBar).addEventListener('click', () => reopen(c));
+    $('.chat-runs', c.el).addEventListener('click', () => { if (deps.toggleRuns) deps.toggleRuns(); });
     c.list.addEventListener('scroll', () => { c.jumpBtn.hidden = nearBottom(c); });
     c.list.addEventListener('click', e => {
       const line = e.target.closest('.tcard-line');
@@ -729,11 +773,13 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
       case 'init':
         c.sessionId = ev.sessionId || c.sessionId;
         if (ev.model) c.model = ev.model;
+        if (ev.cwd) c.cwd = ev.cwd;
         if (ev.permissionMode) c.permissionMode = ev.permissionMode;
         if (Array.isArray(ev.agents)) c.agentTypes = ev.agents;
         c.sidBtn.hidden = !c.sessionId;
         c.sidBtn.textContent = String(c.sessionId || '').slice(0, 8);
         c.sidBtn.title = `세션 id 복사: ${c.sessionId || ''}`;
+        renderHead(c);
         syncModelSel(c);
         setPermSel(c);
         break;
@@ -778,7 +824,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
       } else if (b.kind === 'tool' && b.id) addTool(c, b, null);
     }
     if (!blocks.some(b => b.kind === 'text') && c.stream) settleStream(c, c, null);
-    if (ev.model) { c.model = ev.model; syncModelSel(c); }
+    if (ev.model) { c.model = ev.model; syncModelSel(c); renderHead(c); }
     deps.onState(c);
   }
   function onToolResult(c, ev) {
@@ -832,8 +878,32 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     return true;
   }
   const show = id => { for (const c of chats.values()) c.el.hidden = c.id !== id; };
-  const info = c => ({ id: c.id, title: c.title, projectId: c.projectId, sessionId: c.sessionId, busy: c.busy, pending: c.reqs.size, mode: c.project.mode, closed: c.closed });
+  const info = c => ({ id: c.id, title: c.title, projectId: c.projectId, sessionId: c.sessionId, busy: c.busy, pending: c.reqs.size, mode: c.project.mode, model: c.model, deleted: c.deleted, closed: c.closed });
   const views = () => [...chats.values()].map(info);
+  /** 프로젝트 목록이 갱신되면 열린 채팅의 project 객체를 최신으로 갈아 끼운다. 목록에서 빠진 폴더는 탭을 닫지 않고 (삭제된 폴더)로 표시한다 */
+  function syncProjects(projects) {
+    const list = Array.isArray(projects) ? projects : [];
+    for (const c of chats.values()) {
+      const p = list.find(x => x && x.id === c.projectId);
+      if (p) { c.project = p; c.deleted = false; }
+      else c.deleted = true;
+      renderHead(c);
+    }
+  }
+  /** 활성 채팅(화면에 보이는 것)의 입력창 커서 자리에 텍스트를 끼워 넣는다. 없으면 false */
+  function insertToActive(text) {
+    const s = String(text ?? '');
+    if (!s) return false;
+    const c = [...chats.values()].find(x => !x.el.hidden && !x.closed);
+    if (!c) return false;
+    const start = c.ta.selectionStart == null ? c.ta.value.length : c.ta.selectionStart;
+    const end = c.ta.selectionEnd == null ? start : c.ta.selectionEnd;
+    c.ta.value = c.ta.value.slice(0, start) + s + c.ta.value.slice(end);
+    c.ta.selectionStart = c.ta.selectionEnd = start + s.length;
+    autosize(c);
+    c.ta.focus();
+    return true;
+  }
   function agentsOf(projectId) {
     const out = [];
     for (const c of chats.values()) {
@@ -846,5 +916,5 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     deps = d;
     if (hasApi('onChatEvent')) api.onChatEvent(onEvent);
   }
-  return { init, open, close, show, views, agentsOf, count: () => chats.size };
+  return { init, open, close, show, views, agentsOf, syncProjects, insertToActive, count: () => chats.size };
 })();

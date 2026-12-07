@@ -1,7 +1,9 @@
 'use strict';
-/* global api, ChatUI, TermUI, FMT, MD, TIERUI */
-// 작업 공간: 왼쪽 사이드바(지난 대화) · 가운데(탭 줄 + 채팅/터미널/기록 보기) · 오른쪽 패널(위임 현황·조직도).
+/* global api, ChatUI, TermUI, FMT, MD, TIERUI, WSTAB */
+// 작업 공간: 왼쪽 사이드바(지난 대화) · 가운데(탭 줄 + 위임 현황 서랍 + 채팅/터미널/기록 보기) · 오른쪽 패널(플래너).
 // 탭 줄(#tabs)을 여기서 그린다(채팅 탭과 터미널 탭이 같은 줄에 공존).
+// 규칙: 왼쪽 콤보(#ws-project)는 항상 지금 활성 탭의 폴더. 탭을 바꾸면 콤보가 따라오고(역방향),
+// 콤보를 바꾸면 그 폴더의 최근 탭으로 전환한다(순방향). syncing 플래그로 서로 재귀하지 않게 막는다.
 window.WS = (() => {
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
@@ -10,19 +12,21 @@ window.WS = (() => {
   const md = t => (window.MD ? MD.renderMarkdown(t) : esc(t));
   const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
   const hasApi = n => typeof api[n] === 'function';
-  const LS = { side: 'ws.side', panel: 'ws.panel', project: 'ws.project' };
+  const LS = { side: 'ws.side', panel: 'ws.panel', project: 'ws.project', drawer: 'ws.drawer' };
   const RUN_ICON = { running: '◐', done: '✓', failed: '✕', stopped: '■', timeout: '⏱', unknown: '?' };
   const RUN_STATE = { running: '실행 중', done: '완료', failed: '실패', stopped: '중단', timeout: '시간 초과', unknown: '알 수 없음' };
   const NARROW_SIDE = () => window.matchMedia('(max-width: 639.98px)').matches;
   const NARROW_PANEL = () => window.matchMedia('(max-width: 899.98px)').matches;
 
   let deps = null;
+  let syncing = false; // setProject ↔ setActive 상호 재귀 방지
   const st = {
     ready: false,
     view: 'projects',
     projectId: null,
-    tabs: [],          // [{ key: 'chat:<id>'|'term:<sid>', kind, id }]
+    tabs: [],          // [{ key: 'chat:<id>'|'term:<sid>', kind, id, last }]
     active: null,
+    actSeq: 0,
     hist: null,        // { projectId, sessionId, title, messages, loaded, total, truncated, err, loading }
     sessions: [],
     sessionsErr: '',
@@ -33,6 +37,7 @@ window.WS = (() => {
     runsDetail: null,  // { kind: 'run'|'agent', id|key, data }
     org: null, orgView: 'tree', orgDetail: null,
     sideCollapsed: false, panelCollapsed: false,
+    drawerOpen: false,
   };
 
   const cur = () => (deps ? deps.projects().find(p => p.id === st.projectId) : null);
@@ -51,26 +56,62 @@ window.WS = (() => {
       refit();
       refreshSessions(true);
       refreshRuns();
+      applyDrawer();
       if (st.panelTab === 'org' && !st.org) refreshOrg();
     }
   }
   function refit() { requestAnimationFrame(() => { if (st.view === 'workspace') TermUI.fitActive(); }); }
 
   // ── 프로젝트
+  /** 탭 key → 그 탭의 projectId(채팅·터미널·기록 보기). 모르는 key면 null */
+  function tabProject(key) {
+    if (!key) return null;
+    if (key.startsWith('chat:')) {
+      const v = ChatUI.views().find(x => x.id === key.slice(5));
+      return v ? v.projectId : null;
+    }
+    if (key.startsWith('term:')) {
+      const t = TermUI.tabs().find(x => x.sid === key.slice(5));
+      return t ? t.projectId : null;
+    }
+    return st.hist && key === histKey() ? st.hist.projectId : null;
+  }
+  /** projectId 폴더의 열린 탭들(살아 있는 것) + 활성화 순서(last). 콤보 순방향 전환에 쓴다 */
+  function projectTabs() {
+    const chatIds = new Map(ChatUI.views().map(v => [v.id, v.projectId]));
+    const termSids = new Map(TermUI.tabs().map(t => [t.sid, t.projectId]));
+    const out = st.tabs
+      .filter(t => (t.kind === 'chat' ? chatIds.has(t.id) : termSids.has(t.id)))
+      .map(t => ({ key: t.key, projectId: t.kind === 'chat' ? chatIds.get(t.id) : termSids.get(t.id), last: t.last || 0 }));
+    if (st.hist) out.push({ key: histKey(), projectId: st.hist.projectId, last: st.hist.last || 0 });
+    return out;
+  }
   function refreshProjects() {
     if (!st.ready) return;
     const ps = deps.projects();
-    if (!ps.length) { st.projectId = null; renderProjSelect(); renderSideList(); return; }
+    ChatUI.syncProjects(ps); // 열린 채팅의 project 객체를 최신으로(빠진 폴더는 (삭제된 폴더) 표시)
+    if (!ps.length) {
+      st.projectId = null;
+      renderProjSelect(); renderSideList(); renderTabs(); renderEmpty(); applyDrawer(); plannerSetProject();
+      return;
+    }
     if (!st.projectId || !ps.some(p => p.id === st.projectId)) {
+      const activePid = tabProject(st.active); // 활성 탭의 폴더가 우선, 그 다음 저장된 콤보 값
       const remembered = localStorage.getItem(LS.project);
-      setProject(ps.some(p => p.id === remembered) ? remembered : ps[0].id, true);
+      const pick = ps.some(p => p.id === activePid) ? activePid : (ps.some(p => p.id === remembered) ? remembered : ps[0].id);
+      setProject(pick, true, { fromTab: pick === activePid });
+      renderTabs();
       return;
     }
     renderProjSelect();
+    renderTabs();
+    renderEmpty(); // 폴더명이 바뀌면 빈 화면 안내 문구도 따라간다
+    plannerSetProject(); // 폴더가 그대로여도 이름·설정이 바뀌면 플래너에 다시 알린다
   }
-  function setProject(id, remember = true) {
+  function setProject(id, remember = true, opts = {}) {
     const ps = deps.projects();
     if (!ps.some(p => p.id === id)) id = ps.length ? ps[0].id : null;
+    if (st.projectId === id && st.ready) { renderProjSelect(); return; } // 같은 폴더: 콤보 표시만 맞춘다
     st.projectId = id;
     if (remember && id) { try { localStorage.setItem(LS.project, id); } catch { /* 저장 거부 */ } }
     st.search = { q: '', timer: 0, hits: null };
@@ -84,10 +125,17 @@ window.WS = (() => {
     st.orgDetail = null;
     renderProjSelect();
     renderSideList();
+    renderEmpty();
+    applyDrawer();
     watchRuns();
     refreshSessions(true);
     refreshRuns();
     if (st.panelTab === 'org') refreshOrg(); else renderPanel();
+    plannerSetProject();
+    if (!opts.fromTab && !syncing) { // 순방향: 그 폴더의 최근 탭으로 전환. 없으면 빈 화면
+      syncing = true;
+      try { setActive(WSTAB.pickProjectTab(projectTabs(), id)); } finally { syncing = false; }
+    }
   }
   function renderProjSelect() {
     const sel = $('#ws-project');
@@ -193,6 +241,7 @@ window.WS = (() => {
   }
   function openChat(p) {
     if (!canChat()) { deps.toast('이 앱 버전에서는 채팅을 지원하지 않습니다 (앱 업데이트 필요)', 'warn'); return; }
+    setProject(p.id, true, { fromTab: true }); // 열기 전에 콤보·사이드바·서랍을 이 폴더로 맞춘다
     ChatUI.open(p);
   }
   function openTerm(p, resume) {
@@ -202,8 +251,21 @@ window.WS = (() => {
   // ── 탭 줄
   function ensureTab(kind, id) {
     const key = `${kind}:${id}`;
-    if (!st.tabs.some(t => t.key === key)) st.tabs.push({ key, kind, id });
+    if (!st.tabs.some(t => t.key === key)) st.tabs.push({ key, kind, id, last: 0 });
     return key;
+  }
+  /** 탭 표식에 쓰는 프로젝트 정보: 폴더명(목록에서 빠지면 (삭제된 폴더))·경로·프로필 모델 쌍 */
+  function tabProjInfo(projectId) {
+    const p = deps.projects().find(x => x.id === projectId);
+    const pair = p ? ((p.mode === 'glm' ? p.worker : p.main) || {}) : {};
+    return {
+      folder: p ? p.name : '(삭제된 폴더)',
+      path: p ? (p.remote ? (p.remoteLabel || p.path) : p.path) : '',
+      mode: p ? p.mode : '',
+      model: pair.model || '',
+      effort: pair.effort && pair.effort !== 'off' ? pair.effort : '',
+      remote: !!(p && p.remote),
+    };
   }
   function renderTabs() {
     const strip = $('#tabs');
@@ -215,16 +277,19 @@ window.WS = (() => {
       if (t.kind === 'chat') {
         const v = chatsById.get(t.id);
         if (!v) continue;
-        parts.push(`<button type="button" class="tab chat-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(v.title || '새 대화')}">`
-          + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(v.title || '새 대화')}</span>`
+        const pi = tabProjInfo(v.projectId);
+        const title = v.title || '새 대화';
+        parts.push(`<button type="button" class="tab chat-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode || v.mode, model: v.model || pi.model, effort: pi.effort, remote: pi.remote }))}">`
+          + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, title))}</span>`
           + (v.pending > 0 ? '<i class="tab-pend" title="권한 대기 중"></i>' : '')
           + (v.busy ? '<i class="tab-busy" title="응답 중"></i>' : '')
           + `<span class="x" data-close="${esc(t.key)}" title="탭 닫기">×</span></button>`);
       } else {
         const v = termsBySid.get(t.id);
         if (!v) continue;
-        parts.push(`<button type="button" class="tab term-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}${v.alive ? '' : ' ended'}" data-tab="${esc(t.key)}" title="${esc(v.title || v.name)}">`
-          + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(v.name)}</span>`
+        const pi = tabProjInfo(v.projectId);
+        parts.push(`<button type="button" class="tab term-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}${v.alive ? '' : ' ended'}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title: v.title || v.name, path: pi.path, mode: v.mode, model: pi.model, effort: pi.effort, remote: pi.remote }))}">`
+          + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, v.name))}</span>`
           + `<span class="x" data-close="${esc(t.key)}" title="탭 닫기">×</span></button>`);
       }
     }
@@ -232,8 +297,27 @@ window.WS = (() => {
     strip.innerHTML = parts.join('');
     $('#ws-empty').hidden = !!st.active;
   }
+  /** 빈 화면(#ws-empty): 콤보 폴더에서 새 대화를 시작하는 안내. 콤보가 곧 활성 탭의 폴더다 */
+  function renderEmpty() {
+    const box = $('#ws-empty');
+    if (!box) return;
+    const p = cur();
+    if (!p) {
+      box.innerHTML = '<p class="empty-title">새 대화를 시작하세요</p><p class="muted">프로젝트 목록에서 폴더를 추가하세요</p>';
+      return;
+    }
+    box.innerHTML = `<p class="empty-title">${esc(p.name)}</p>`
+      + `<p class="muted">이 폴더의 대화 탭이 열려 있지 않습니다. 왼쪽 지난 대화에서 이어하거나 아래 버튼으로 새 대화를 열 수 있습니다.</p>`
+      + `<button type="button" class="btn primary" data-empty-new="1">${esc(p.name)}에서 새 대화</button>`;
+  }
   function setActive(key) {
     st.active = key || null;
+    if (st.active) {
+      st.actSeq++;
+      const t = st.tabs.find(x => x.key === st.active);
+      if (t) t.last = st.actSeq;
+      if (st.hist && st.active === histKey()) st.hist.last = st.actSeq;
+    }
     ChatUI.show(st.active && st.active.startsWith('chat:') ? st.active.slice(5) : null);
     const termSid = st.active && st.active.startsWith('term:') ? st.active.slice(5) : null;
     TermUI.show(termSid);
@@ -242,6 +326,11 @@ window.WS = (() => {
     $('#ws-empty').hidden = !!st.active;
     renderTabs();
     refit();
+    const pid = tabProject(st.active); // 역방향: 활성 탭의 폴더로 콤보·사이드바·서랍을 맞춘다
+    if (pid && pid !== st.projectId && !syncing) {
+      syncing = true;
+      try { setProject(pid, true, { fromTab: true }); } finally { syncing = false; }
+    }
   }
   function pickNextActive(fromIdx) {
     if (!st.tabs.length) { setActive(null); return; }
@@ -280,7 +369,7 @@ window.WS = (() => {
   function removeChat(id) { removeTabKey(`chat:${id}`, st.active === `chat:${id}`); }
   function onTermActivate(sid) {
     const t = TermUI.tabs().find(x => x.sid === sid);
-    if (t && t.projectId) setProject(t.projectId);
+    if (t && t.projectId) setProject(t.projectId, true, { fromTab: true });
     ensureTab('term', sid);
     setView('workspace');
     setActive(`term:${sid}`);
@@ -295,14 +384,15 @@ window.WS = (() => {
     renderTabs();
     renderSideList();
     updateTitle();
+    updateDrawerSummary(); // 하위 에이전트 수가 바뀌면 서랍 요약·배지도 바뀐다
   }
   function onChatResult() { refreshSessions(true); }
 
   // ── 기록 보기(읽기 전용)
   async function openHistory(projectId, sessionId, title) {
-    setProject(projectId);
+    setProject(projectId, true, { fromTab: true });
     setView('workspace');
-    st.hist = { projectId, sessionId, title: title || '', messages: [], loaded: 0, total: 0, truncated: false, err: '', loading: false };
+    st.hist = { projectId, sessionId, title: title || '', messages: [], loaded: 0, total: 0, truncated: false, err: '', loading: false, last: 0 };
     setActive(histKey());
     await loadHistory(true);
   }
@@ -389,7 +479,7 @@ ${!h.err && !h.loaded ? '<p class="muted side-note">불러오는 중…</p>' : '
     return d;
   }
 
-  // ── 오른쪽 패널: 위임 현황
+  // ── 가운데 서랍: 위임 현황
   function roleName(id) {
     const org = st.org && st.org.org;
     if (!org || !Array.isArray(org.roles) || !id) return '';
@@ -518,7 +608,7 @@ ${(Array.isArray(r.warnings) && r.warnings.length) ? `<ul class="det-warn">${r.w
   async function refreshRunDetail() {
     const d = st.runsDetail;
     if (!d || d.kind !== 'run' || !d.id) return;
-    const acts = $('#ws-panel .det-acts');
+    const acts = $('#ws-drawer .det-acts');
     const atBottom = acts ? acts.scrollHeight - acts.scrollTop - acts.clientHeight < 40 : true;
     const pid = st.projectId;
     let r;
@@ -526,11 +616,11 @@ ${(Array.isArray(r.warnings) && r.warnings.length) ? `<ul class="det-warn">${r.w
     if (st.projectId !== pid || !st.runsDetail || st.runsDetail.kind !== 'run') return;
     st.runsDetail = { kind: 'run', id: d.id, data: r && r.ok ? r.run : st.runsDetail.data };
     renderPanel();
-    const acts2 = $('#ws-panel .det-acts');
+    const acts2 = $('#ws-drawer .det-acts');
     if (acts2 && atBottom) acts2.scrollTop = acts2.scrollHeight;
   }
 
-  // ── 오른쪽 패널: 조직도
+  // ── 가운데 서랍: 조직도
   async function refreshOrg() {
     if (!st.ready) return;
     if (!hasApi('studioOrg')) { st.org = { unsupported: true }; renderPanel(); return; }
@@ -609,15 +699,61 @@ ${Array.isArray(r.tools) && r.tools.length ? `<div class="tsec">도구</div><p>$
 ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}</pre>` : ''}`;
   }
 
-  // ── 패널 공통
+  // ── 가운데 서랍 공통(위임 현황·조직도). 예전 오른쪽 패널의 내용을 그대로 옮겨 담는다
+  function drawerCounts() {
+    const runs = st.runs || [];
+    const agents = ChatUI.agentsOf(st.projectId);
+    return {
+      running: runs.filter(r => r.state === 'running').length + agents.filter(a => a.state === 'running').length,
+      done: runs.filter(r => r.state === 'done').length,
+      agents: agents.length,
+      empty: !runs.length && !agents.length, // 진행 중 위임이 0이고 기록도 없음
+    };
+  }
+  /** 서랍 요약 줄과 채팅 헤더의 위임 현황 배지를 최신값으로 */
+  function updateDrawerSummary() {
+    const sum = $('#ws-drawer-summary');
+    const c = drawerCounts();
+    if (sum) {
+      sum.innerHTML = `<i class="chev" aria-hidden="true">${st.drawerOpen ? '▾' : '▸'}</i>${esc(WSTAB.drawerSummary(c))}`;
+      sum.classList.toggle('dim', c.empty);
+      sum.setAttribute('aria-expanded', String(st.drawerOpen));
+    }
+    $$('.chat .chat-runs').forEach(b => {
+      b.setAttribute('aria-expanded', String(st.drawerOpen));
+      const badge = $('.cr-count', b);
+      if (badge) { badge.textContent = c.running; badge.hidden = !c.running; }
+    });
+  }
+  function applyDrawer() {
+    const d = $('#ws-drawer');
+    if (!d) return;
+    d.hidden = !st.projectId;
+    const wrap = $('.drawer-wrap', d);
+    if (wrap) wrap.hidden = !st.drawerOpen;
+    updateDrawerSummary();
+  }
+  function toggleDrawer(force) {
+    if (!st.projectId) return;
+    st.drawerOpen = force == null ? !st.drawerOpen : !!force;
+    try { localStorage.setItem(LS.drawer, st.drawerOpen ? '1' : '0'); } catch { /* 무시 */ }
+    applyDrawer();
+    if (st.drawerOpen) {
+      renderPanel();
+      if (st.panelTab === 'runs') refreshRuns();
+      if (st.panelTab === 'org' && !st.org) refreshOrg();
+    }
+  }
   function renderPanel() {
     if (!st.ready) return;
     const box = $('#panel-body');
     if (!box) return;
-    $$('#ws-panel .panel-tabs [data-t]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.t === st.panelTab)));
-    $('#pt-runs').textContent = runningCount() ? `위임 현황 ${runningCount()}` : '위임 현황';
+    $$('#ws-drawer .panel-tabs [data-t]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.t === st.panelTab)));
+    const rc = runningCount();
+    $('#pt-runs').textContent = rc ? `위임 현황 ${rc}` : '위임 현황';
     if (st.panelTab === 'runs') { if (st.runsDetail) renderRunDetailView(box); else renderRunsList(box); }
     else renderOrg(box);
+    updateDrawerSummary();
   }
   function setPanelTab(t) {
     st.panelTab = t;
@@ -631,6 +767,29 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
   function updateTitle() {
     const pending = ChatUI.views().some(v => v.pending > 0);
     document.title = pending && !document.hasFocus() ? '● Claude 런처' : 'Claude 런처';
+  }
+
+  // ── 우측 플래너 패널(src/renderer/planner.js가 window.Planner를 만든다. 파일이 없으면 빈 패널로 둔다)
+  const plannerProject = () => {
+    const p = cur();
+    return p ? { id: p.id, name: p.name, path: p.path, remote: !!p.remote } : null;
+  };
+  function mountPlanner() {
+    const root = $('#planner-root');
+    const P = window.Planner;
+    if (!root || !P || typeof P.mount !== 'function') return;
+    try {
+      P.mount(root, {
+        api: window.api,
+        currentProject: plannerProject,
+        insertToChat: text => ChatUI.insertToActive(text),
+      });
+    } catch { /* 플래너의 오류가 앱을 깨지 않게 */ }
+  }
+  function plannerSetProject() {
+    const P = window.Planner;
+    if (!P || typeof P.setProject !== 'function') return;
+    try { P.setProject(plannerProject()); } catch { /* 무시 */ }
   }
 
   // ── 사이드바·패널 접기/서랍
@@ -672,6 +831,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
     deps = d;
     st.sideCollapsed = localStorage.getItem(LS.side) === '1';
     st.panelCollapsed = localStorage.getItem(LS.panel) === '1';
+    st.drawerOpen = localStorage.getItem(LS.drawer) === '1';
     $('#ws-side').innerHTML = `
 <div class="side-head">
 <div class="side-proj"><span id="ws-pdot" class="dot split"></span><select id="ws-project" aria-label="프로젝트"></select></div>
@@ -686,15 +846,20 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
 </div>
 <div class="side-search"><input type="search" id="ws-search" placeholder="지난 대화 검색" aria-label="지난 대화 검색"></div>
 <div class="side-list" id="ws-list" role="list"></div>`;
-    $('#ws-panel').innerHTML = `
+    $('#ws-drawer').innerHTML = `
+<button type="button" id="ws-drawer-summary" class="drawer-summary" aria-expanded="false"></button>
+<div class="drawer-wrap" hidden>
 <div class="panel-head">
-<div class="panel-tabs" role="tablist" aria-label="패널 탭">
+<div class="panel-tabs" role="tablist" aria-label="위임 현황·조직도">
 <button type="button" id="pt-runs" role="tab" data-t="runs" aria-selected="true">위임 현황</button>
 <button type="button" id="pt-org" role="tab" data-t="org" aria-selected="false">조직도</button>
 </div>
-<button type="button" id="ws-panel-close" class="icon-btn" aria-label="패널 닫기" title="패널 닫기">✕</button>
+<button type="button" id="ws-drawer-close" class="icon-btn" aria-label="서랍 접기" title="서랍 접기">✕</button>
 </div>
-<div class="panel-body" id="panel-body"></div>`;
+<div class="panel-body" id="panel-body"></div>
+</div>`;
+    $('#ws-panel').innerHTML = '<div id="planner-root"></div>';
+    mountPlanner();
     applyChrome();
 
     $('#ws-project').addEventListener('change', e => setProject(e.target.value));
@@ -719,7 +884,9 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
     });
     $('#ws-menu').addEventListener('click', toggleSide);
     $('#ws-panel-toggle').addEventListener('click', togglePanel);
-    $('#ws-panel-close').addEventListener('click', () => { if (NARROW_PANEL()) closeDrawers(); else togglePanel(); });
+    $('#ws-drawer-summary').addEventListener('click', () => toggleDrawer());
+    $('#ws-drawer-close').addEventListener('click', () => toggleDrawer(false));
+    $('#ws-empty').addEventListener('click', e => { if (e.target.closest('[data-empty-new]')) newSession(); });
     $('#tabs').addEventListener('click', e => {
       const x = e.target.closest('[data-close]');
       if (x) { e.stopPropagation(); closeTab(x.dataset.close); return; }
@@ -755,7 +922,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
       else if (b.dataset.h === 'resume-chat' && p) ChatUI.open(p, { resume: st.hist.sessionId, title: st.hist.title });
       else if (b.dataset.h === 'resume-term' && p) TermUI.open(p, { resume: st.hist.sessionId });
     });
-    $('#ws-panel').addEventListener('click', e => {
+    $('#ws-drawer').addEventListener('click', e => {
       const tab = e.target.closest('.panel-tabs [data-t]');
       if (tab) { setPanelTab(tab.dataset.t); return; }
       if (e.target.closest('[data-back]')) {
@@ -795,10 +962,11 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
     }
     setInterval(() => {
       if (st.view !== 'workspace') return;
-      $$('#ws-panel .run-elapsed[data-start]').forEach(n => {
+      $$('#ws-drawer .run-elapsed[data-start]').forEach(n => {
         const s = Number(n.dataset.start);
         if (s > 0) n.textContent = FMT.fmtElapsed(Date.now() - s);
       });
+      updateDrawerSummary();
     }, 1000);
     st.ready = true;
     refreshProjects();
@@ -806,6 +974,6 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
 
   return {
     init, setView, refreshProjects, openChat, openTerm, addChat, removeChat, chatState, onChatResult,
-    syncTerms, onTermActivate, onTermRestore, openHistory,
+    syncTerms, onTermActivate, onTermRestore, openHistory, toggleDrawer,
   };
 })();

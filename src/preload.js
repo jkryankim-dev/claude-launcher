@@ -67,4 +67,14 @@ contextBridge.exposeInMainWorld('api', {
   chatList: () => call('chat:list'),
   onChatEvent: cb => subscribe('chat:event', cb),
   onChatRequestOpen: cb => subscribe('chat:request-open', cb),
+  // 플래너(할 일·메모)·구글 캘린더
+  plannerGet: () => call('planner:get'),
+  plannerApply: (op, ...args) => call('planner:apply', op, ...args),
+  onPlannerChanged: cb => subscribe('planner:changed', cb),
+  onPlannerFocusTask: cb => subscribe('planner:focus-task', cb),
+  calendarStatus: () => call('calendar:status'),
+  calendarSetUrl: url => call('calendar:setUrl', url),
+  calendarEvents: d => call('calendar:events', d),
+  calendarRefresh: () => call('calendar:refresh'),
+  calendarAddTask: taskId => call('calendar:addTask', taskId),
 });

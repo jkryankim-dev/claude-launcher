@@ -18,6 +18,8 @@ Windows용 Electron 앱. 폴더별 모델·effort로 Claude Code를 연다. 메�
 - `src/core/chat.js` 채팅 세션 호스트(Agent SDK로 설치된 claude.exe를 화면 없이 구동), `src/core/history.js` 대화 기록(~/.claude/projects) 읽기, `src/core/runs.js` GLM 위임 기록(.glm/runs) 읽기, `src/core/bridge.js` 이들을 IPC로 잇는 로직
 - `runtime/studio.mjs` 게임 스튜디오 조직도 도구(폴더의 `.studio/org.json` → `.claude/agents`·`.studio/roles`·CLAUDE.md 구간 생성). 폴더별 확장 옵션 `ext.studio`가 켜진 폴더를 열 때 start-session이 심는다. 기본 조직도는 `runtime/studio-org.default.json`
 - 위임 명세의 `persona: <역할 id>`는 조직도의 GLM 역할 지침·모델·effort를 작업자에 적용한다(glm-run.mjs)
+- 작업 공간 규칙: 왼쪽 콤보(#ws-project) = 활성 탭의 폴더(workspace.js setProject↔setActive 양방향). 위임 현황·조직도는 가운데 서랍 `#ws-drawer`, 우측 패널은 플래너(`src/renderer/planner.js`)
+- 플래너: `src/core/planner.js`(할 일·메모, `<런처홈>/planner.json`) · `src/core/ical.js`(구글 캘린더 비공개 iCal 읽기, 주소는 `calendar-ics.dpapi`) · `src/core/planner-host.js`(IPC 로직·마감 알림). 캘린더 등록은 사용자의 Claude 구독으로만(headless haiku + claude.ai Google Calendar 커넥터, `subscriptionEnv`로 API 키·GLM env 제거). API 키·GLM·Google OAuth를 쓰지 않는다
 - `catalog.json` 모델·effort 목록. 설치된 앱이 main 브랜치의 이 파일을 받아 갱신한다
 
 ## 규칙
