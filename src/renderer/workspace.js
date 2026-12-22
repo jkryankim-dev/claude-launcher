@@ -1,5 +1,5 @@
 'use strict';
-/* global api, ChatUI, TermUI, FMT, MD, TIERUI, WSTAB */
+/* global api, ChatUI, TermUI, RoomUI, FMT, MD, TIERUI, WSTAB */
 // 작업 공간: 왼쪽 사이드바(지난 대화) · 가운데(탭 줄 + 위임 현황 서랍 + 채팅/터미널/기록 보기) · 오른쪽 패널(플래너).
 // 탭 줄(#tabs)을 여기서 그린다(채팅 탭과 터미널 탭이 같은 줄에 공존).
 // 규칙: 왼쪽 콤보(#ws-project)는 항상 지금 활성 탭의 폴더. 탭을 바꾸면 콤보가 따라오고(역방향),
@@ -24,7 +24,7 @@ window.WS = (() => {
     ready: false,
     view: 'projects',
     projectId: null,
-    tabs: [],          // [{ key: 'chat:<id>'|'term:<sid>', kind, id, last }]
+    tabs: [],          // [{ key: 'chat:<id>'|'term:<sid>'|'room:<roomId>', kind, id, last }]
     active: null,
     actSeq: 0,
     hist: null,        // { projectId, sessionId, title, messages, loaded, total, truncated, err, loading }
@@ -42,6 +42,7 @@ window.WS = (() => {
 
   const cur = () => (deps ? deps.projects().find(p => p.id === st.projectId) : null);
   const canChat = () => hasApi('chatOpen') && hasApi('onChatEvent') && hasApi('chatSend');
+  const canRoom = () => hasApi('roomOpen') && hasApi('onRoomEvent') && hasApi('roomSend');
   const histKey = () => (st.hist ? `hist:${st.hist.projectId}:${st.hist.sessionId}` : 'hist:\0');
 
   // ── 화면 전환(프로젝트 목록 ↔ 작업 공간)
@@ -63,7 +64,7 @@ window.WS = (() => {
   function refit() { requestAnimationFrame(() => { if (st.view === 'workspace') TermUI.fitActive(); }); }
 
   // ── 프로젝트
-  /** 탭 key → 그 탭의 projectId(채팅·터미널·기록 보기). 모르는 key면 null */
+  /** 탭 key → 그 탭의 projectId(채팅·터미널·대화방·기록 보기). 모르는 key면 null */
   function tabProject(key) {
     if (!key) return null;
     if (key.startsWith('chat:')) {
@@ -74,15 +75,21 @@ window.WS = (() => {
       const t = TermUI.tabs().find(x => x.sid === key.slice(5));
       return t ? t.projectId : null;
     }
+    if (key.startsWith('room:')) {
+      const v = RoomUI.views().find(x => x.id === key.slice(5));
+      return v ? v.projectId : null;
+    }
     return st.hist && key === histKey() ? st.hist.projectId : null;
   }
   /** projectId 폴더의 열린 탭들(살아 있는 것) + 활성화 순서(last). 콤보 순방향 전환에 쓴다 */
   function projectTabs() {
     const chatIds = new Map(ChatUI.views().map(v => [v.id, v.projectId]));
     const termSids = new Map(TermUI.tabs().map(t => [t.sid, t.projectId]));
+    const roomIds = new Map(RoomUI.views().map(v => [v.id, v.projectId]));
+    const pidOf = t => (t.kind === 'chat' ? chatIds.get(t.id) : t.kind === 'room' ? roomIds.get(t.id) : termSids.get(t.id));
     const out = st.tabs
-      .filter(t => (t.kind === 'chat' ? chatIds.has(t.id) : termSids.has(t.id)))
-      .map(t => ({ key: t.key, projectId: t.kind === 'chat' ? chatIds.get(t.id) : termSids.get(t.id), last: t.last || 0 }));
+      .filter(t => pidOf(t) != null)
+      .map(t => ({ key: t.key, projectId: pidOf(t), last: t.last || 0 }));
     if (st.hist) out.push({ key: histKey(), projectId: st.hist.projectId, last: st.hist.last || 0 });
     return out;
   }
@@ -90,6 +97,7 @@ window.WS = (() => {
     if (!st.ready) return;
     const ps = deps.projects();
     ChatUI.syncProjects(ps); // 열린 채팅의 project 객체를 최신으로(빠진 폴더는 (삭제된 폴더) 표시)
+    RoomUI.syncProjects(ps);
     if (!ps.length) {
       st.projectId = null;
       renderProjSelect(); renderSideList(); renderTabs(); renderEmpty(); applyDrawer(); plannerSetProject();
@@ -150,6 +158,8 @@ window.WS = (() => {
     if (menu) {
       const chatOk = canChat() && !(p && p.remote);
       $('[data-k="chat"]', menu).hidden = !chatOk;
+      const roomOk = canRoom() && !(p && p.remote);
+      $('[data-k="room"]', menu).hidden = !roomOk;
     }
   }
 
@@ -237,12 +247,19 @@ window.WS = (() => {
     if (!p) { deps.toast('프로젝트를 먼저 추가하세요', 'warn'); return; }
     const k = kind || (p.openWith === 'chat' && canChat() ? 'chat' : 'term');
     if (k === 'chat') openChat(p);
+    else if (k === 'room') openRoom(p);
     else openTerm(p);
   }
   function openChat(p) {
     if (!canChat()) { deps.toast('이 앱 버전에서는 채팅을 지원하지 않습니다 (앱 업데이트 필요)', 'warn'); return; }
     setProject(p.id, true, { fromTab: true }); // 열기 전에 콤보·사이드바·서랍을 이 폴더로 맞춘다
     ChatUI.open(p);
+  }
+  function openRoom(p) {
+    if (!canRoom()) { deps.toast('이 앱 버전에서는 대화방을 쓸 수 없습니다 (앱 업데이트 필요)', 'warn'); return; }
+    if (p.remote) { deps.toast('원격 폴더에서는 대화방을 쓸 수 없습니다', 'warn'); return; }
+    setProject(p.id, true, { fromTab: true }); // 열기 전에 콤보·사이드바·서랍을 이 폴더로 맞춘다
+    RoomUI.open(p);
   }
   function openTerm(p, resume) {
     TermUI.open(p, resume ? { resume } : {});
@@ -272,6 +289,7 @@ window.WS = (() => {
     if (!strip) return;
     const chatsById = new Map(ChatUI.views().map(v => [v.id, v]));
     const termsBySid = new Map(TermUI.tabs().map(t => [t.sid, t]));
+    const roomsById = new Map(RoomUI.views().map(v => [v.id, v]));
     const parts = [];
     for (const t of st.tabs) {
       if (t.kind === 'chat') {
@@ -283,6 +301,16 @@ window.WS = (() => {
           + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, title))}</span>`
           + (v.pending > 0 ? '<i class="tab-pend" title="권한 대기 중"></i>' : '')
           + (v.busy ? '<i class="tab-busy" title="응답 중"></i>' : '')
+          + `<span class="x" data-close="${esc(t.key)}" title="탭 닫기">×</span></button>`);
+      } else if (t.kind === 'room') {
+        const v = roomsById.get(t.id);
+        if (!v) continue;
+        const pi = tabProjInfo(v.projectId);
+        const title = v.title || '대화방';
+        parts.push(`<button type="button" class="tab room-tab${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode, room: true, remote: pi.remote }))}">`
+          + `<i class="rt-ico" aria-hidden="true">◈</i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, title))}</span>`
+          + (v.pending > 0 ? '<i class="tab-pend" title="권한 대기 중"></i>' : '')
+          + (v.busy ? '<i class="tab-busy" title="발언 중"></i>' : '')
           + `<span class="x" data-close="${esc(t.key)}" title="탭 닫기">×</span></button>`);
       } else {
         const v = termsBySid.get(t.id);
@@ -319,6 +347,7 @@ window.WS = (() => {
       if (st.hist && st.active === histKey()) st.hist.last = st.actSeq;
     }
     ChatUI.show(st.active && st.active.startsWith('chat:') ? st.active.slice(5) : null);
+    RoomUI.show(st.active && st.active.startsWith('room:') ? st.active.slice(5) : null);
     const termSid = st.active && st.active.startsWith('term:') ? st.active.slice(5) : null;
     TermUI.show(termSid);
     $('#view-term').hidden = !termSid;
@@ -346,6 +375,7 @@ window.WS = (() => {
   async function closeTab(key) {
     if (key.startsWith('chat:')) { await ChatUI.close(key.slice(5)); return; } // ChatUI가 removeChat으로 정리
     if (key.startsWith('term:')) { await TermUI.close(key.slice(5)); return; } // onTabs → syncTerms가 정리
+    if (key.startsWith('room:')) { await RoomUI.close(key.slice(5)); return; } // RoomUI가 removeRoom으로 정리
     if (key === histKey()) { st.hist = null; st.active = null; pickNextActive(); }
   }
   function removeTabKey(key, wasActive) {
@@ -367,6 +397,13 @@ window.WS = (() => {
     setActive(`chat:${id}`);
   }
   function removeChat(id) { removeTabKey(`chat:${id}`, st.active === `chat:${id}`); }
+  function addRoom(id) {
+    ensureTab('room', id);
+    setView('workspace');
+    setActive(`room:${id}`);
+  }
+  function removeRoom(id) { removeTabKey(`room:${id}`, st.active === `room:${id}`); }
+  function roomState() { renderTabs(); updateTitle(); }
   function onTermActivate(sid) {
     const t = TermUI.tabs().find(x => x.sid === sid);
     if (t && t.projectId) setProject(t.projectId, true, { fromTab: true });
@@ -765,7 +802,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
 
   // ── 창 제목 표시(권한 대기 중 + 비활성)
   function updateTitle() {
-    const pending = ChatUI.views().some(v => v.pending > 0);
+    const pending = ChatUI.views().some(v => v.pending > 0) || RoomUI.views().some(v => v.pending > 0);
     document.title = pending && !document.hasFocus() ? '● Claude 런처' : 'Claude 런처';
   }
 
@@ -782,7 +819,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
       P.mount(root, {
         api: window.api,
         currentProject: plannerProject,
-        insertToChat: text => ChatUI.insertToActive(text),
+        insertToChat: text => (RoomUI.insertToActive(text) || ChatUI.insertToActive(text)), // 방 탭이 활성이면 방 입력창에
       });
     } catch { /* 플래너의 오류가 앱을 깨지 않게 */ }
   }
@@ -840,6 +877,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
 <button type="button" id="ws-new-choose" class="btn ghost sm" aria-label="새 대화 방식 고르기" title="새 대화 방식 고르기">▾</button>
 <div class="menu" id="ws-new-menu" hidden>
 <button type="button" data-k="chat">채팅으로 새 대화</button>
+<button type="button" data-k="room">대화방 열기 (두 참가자)</button>
 <button type="button" data-k="term">터미널로 새 대화</button>
 </div>
 </div>
@@ -973,7 +1011,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
   }
 
   return {
-    init, setView, refreshProjects, openChat, openTerm, addChat, removeChat, chatState, onChatResult,
-    syncTerms, onTermActivate, onTermRestore, openHistory, toggleDrawer,
+    init, setView, refreshProjects, openChat, openRoom, openTerm, addChat, removeChat, addRoom, removeRoom,
+    chatState, roomState, onChatResult, syncTerms, onTermActivate, onTermRestore, openHistory, toggleDrawer,
   };
 })();

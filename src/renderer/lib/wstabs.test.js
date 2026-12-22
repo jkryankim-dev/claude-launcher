@@ -38,6 +38,13 @@ test('tabTooltip: 폴더·제목·경로·메타 줄과 없는 값 건너뛰기'
   assert.equal(tabTooltip({ folder: 'f', title: 't', mode: '', model: '', effort: '' }), 'f — t', '빈 메타는 줄을 만들지 않는다');
 });
 
+test('tabTooltip: 대화방 탭 표시', () => {
+  assert.equal(tabTooltip({ folder: 'launcher', title: '빌드 오류 잡기', path: 'C:\\p', room: true, mode: 'split' }),
+    'launcher — 빌드 오류 잡기\nC:\\p\n대화방 · 분담');
+  assert.equal(tabTooltip({ folder: 'f', title: 't', room: true }), 'f — t\n대화방', '메타가 대화방뿐이면 그것만');
+  assert.equal(tabTooltip({ folder: 'f', title: 't', room: false }), 'f — t', 'room이 거짓이면 표시하지 않는다');
+});
+
 test('drawerSummary: 항목 조합·0 생략·전부 0·이상한 값', () => {
   assert.equal(drawerSummary({ running: 2, done: 5, agents: 1 }), '위임 진행 2 · 완료 5 · 에이전트 1');
   assert.equal(drawerSummary({ running: 1, done: 0, agents: 0 }), '위임 진행 1');
@@ -72,4 +79,14 @@ test('pickProjectTab: 최근 탭 고르기·다른 폴더 제외·없을 때 nul
     { key: 'chat:z', last: 9 }, // projectId 없음
   ], 'p1'), 'chat:a', '못 쓰는 항목은 건너뛴다');
   assert.equal(pickProjectTab([{ key: 'chat:a', projectId: 'p1', last: 4 }, { key: 'chat:b', projectId: 'p1', last: 4 }], 'p1'), 'chat:a', '동률이면 앞쪽');
+});
+
+test('pickProjectTab: 대화방 탭도 후보가 된다', () => {
+  const tabs = [
+    { key: 'chat:a', projectId: 'p1', last: 1 },
+    { key: 'room:r9', projectId: 'p1', last: 6 },
+    { key: 'term:b', projectId: 'p1', last: 3 },
+  ];
+  assert.equal(pickProjectTab(tabs, 'p1'), 'room:r9', '최근에 쓴 방 탭을 고른다');
+  assert.equal(pickProjectTab(tabs.filter(t => !t.key.startsWith('room:')), 'p1'), 'term:b', '방이 없으면 기존대로');
 });

@@ -717,6 +717,14 @@ ${connField}
     openTerm: (p, sid) => WS.openTerm(p, sid),
     toggleRuns: () => WS.toggleDrawer(), // 채팅 헤더의 위임 현황 버튼 → 가운데 서랍
   });
+  RoomUI.init({
+    esc, toast, errMsg,
+    models: kind => models(kind),
+    projects: () => (S && S.config ? S.config.projects : []),
+    onSession: id => WS.addRoom(id),
+    onClosed: id => WS.removeRoom(id),
+    onState: () => WS.roomState(), // 방 상태(발언 중·권한 대기)가 바뀌면 탭 표시도 바꾼다
+  });
   WS.init({ esc, toast, errMsg, projects: () => (S && S.config ? S.config.projects : []) });
   $('#view-switch').addEventListener('click', e => {
     const b = e.target.closest('[data-v]');
@@ -738,5 +746,7 @@ ${connField}
       if (/^https?:/i.test(href)) call(api.openExternal, href);
     }
   });
-  refresh().then(() => { if (S.firstRun) openSetup(); return TermUI.restore(); }).catch(e => toast(errMsg(e), 'err'));
+  refresh().then(() => { if (S.firstRun) openSetup(); return TermUI.restore(); })
+    .then(() => RoomUI.restore()) // 창 새로고침 대비: 이미 열려 있는 대화방을 탭으로 되살린다
+    .catch(e => toast(errMsg(e), 'err'));
 })();

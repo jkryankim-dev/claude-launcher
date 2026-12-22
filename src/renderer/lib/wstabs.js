@@ -28,6 +28,7 @@
     else if (folder || title) out.push(folder || title);
     if (x.path) out.push(String(x.path));
     const meta = [];
+    if (x.room) meta.push('대화방');
     if (x.mode) meta.push(modeLabel(x.mode));
     if (x.remote) meta.push('원격');
     if (x.model) meta.push(`모델 ${String(x.model)}`);

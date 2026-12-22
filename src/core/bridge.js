@@ -1,13 +1,19 @@
 'use strict';
-// 런처 IPC 본문(대화 기록·GLM 실행 기록·스튜디오 조직도·채팅): main.js의 핸들러를 얇게 유지하는
-// 검증·조립 계층. Electron 없이 도는 순수 Node 모듈이고 모든 의존(설정·history·runs·채팅 호스트·
-// 스튜디오 도구·claude 실행 파일 찾기·키)은 주입받는다. 모든 메서드는 던지지 않고 { ok:false, error }를 돌려준다.
+// 런처 IPC 본문(대화 기록·GLM 실행 기록·스튜디오 조직도·채팅·대화방): main.js의 핸들러를 얇게 유지하는
+// 검증·조립 계층. Electron 없이 도는 순수 Node 모듈이고 모든 의존(설정·history·runs·채팅 호스트·대화방
+// 호스트·스튜디오 도구·claude 실행 파일 찾기·키)은 주입받는다. 모든 메서드는 던지지 않고 { ok:false, error }를 돌려준다.
 const fs = require('node:fs');
 const path = require('node:path');
 const { sessionData, isSessionId } = require('./launch');
+const { createRoomHost } = require('./room');
 
 const CHAT_ID_RE = /^c[0-9a-z]{8}$/;
+const ROOM_ID_RE = /^r[0-9a-z]{8}$/;
+const MODEL_RE = /^[A-Za-z0-9._:\[\]\/-]+$/;
+const EFFORT_RE = /^[a-z]+$/;
 const msg = e => String((e && e.message) || e || '').slice(0, 300);
+const validModel = m => typeof m === 'string' && m.length <= 200 && MODEL_RE.test(m);
+const validEffort = e => typeof e === 'string' && e.length <= 20 && EFFORT_RE.test(e);
 
 function createBridge(deps) {
   const {
@@ -28,6 +34,9 @@ function createBridge(deps) {
     warn,             // (string) => void — 본 프로세스 경고 로그
     existsSync = fs.existsSync,
     watchOpts,        // watchRuns에 그대로 넘길 옵션(테스트용 디바운스 등)
+    roomHost,         // createRoomHost() 결과(없으면 여기서 만든다 — 테스트가 가짜를 넣는다)
+    onRoomEvent,      // (ev) => void — 방 이벤트 송출(main.js가 sendRaw('room:event')로 연결)
+    now,              // () => ms — 대화방 시각 주입(테스트용)
   } = deps;
 
   const findProject = id => {
@@ -155,19 +164,18 @@ function createBridge(deps) {
 
   // ── 채팅 ──
   const chatProject = new Map(); // chatId → projectId (chatList가 projectId를 채우는 데 쓴다)
-  async function chatOpen(d) {
-    const projectId = d && typeof d === 'object' ? d.projectId : null;
-    const wantResume = d && typeof d === 'object' ? d.resume : undefined;
+  /** 프로젝트 검증(채팅 공통): 원격 금지·폴더 존재·glm 모드 키 */
+  function chatProjectOk(projectId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
     if (p.remote) return { ok: false, error: '원격 프로젝트는 채팅을 아직 지원하지 않습니다. 터미널로 여세요' };
     if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
-    let resume;
-    if (wantResume !== undefined && wantResume !== null && wantResume !== '') {
-      if (!isSessionId(wantResume)) return { ok: false, error: '이어하기 세션 id가 UUID 형식이 아닙니다' };
-      resume = wantResume;
-    }
     if (p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
+    return { ok: true, p };
+  }
+  /** 세션 조립·open 공통 본문: chatOpen과 대화방 참가자가 같은 검증·환경 경로를 쓴다.
+   *  over = { model, effort, appendExtra }는 폴더 설정값을 덮어쓴다(안 주면 폴더 값 그대로). */
+  async function openChatSession(p, { id, resume, model, effort, appendExtra } = {}) {
     if (p.ext && p.ext.studio === true) {
       if (p.mode !== 'split') warn('조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.');
       else {
@@ -181,12 +189,12 @@ function createBridge(deps) {
       const extra = { ...sessionExtra(p) };
       if (resume) extra.resume = resume;
       // 키(비밀값)는 여기서 환경으로만 흘러 들어가고, 반환값·이벤트·로그에는 나가지 않는다.
-      b = buildChat(sessionData(p, extra), { env: envBase, key: p.mode === 'glm' ? loadKey() : '', home });
+      b = buildChat(sessionData(p, extra), { env: envBase, key: p.mode === 'glm' ? loadKey() : '', home }, { model, effort, appendExtra });
     } catch (e) { return { ok: false, error: msg(e) }; }
     if (!b || b.error) return { ok: false, error: (b && b.error) || '채팅 세션을 만들지 못했습니다' };
     const claudePath = resolveClaudeExe();
     if (!claudePath) return { ok: false, error: 'claude 실행 파일을 찾을 수 없습니다. Claude Code(네이티브 설치)를 확인하세요' };
-    const chatId = newChatId();
+    const chatId = id || newChatId();
     let r;
     try {
       r = await chatHost.open({
@@ -196,7 +204,23 @@ function createBridge(deps) {
     } catch (e) { return { ok: false, error: msg(e) }; }
     if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '채팅 세션을 열지 못했습니다' };
     chatProject.set(chatId, p.id);
-    return { ok: true, chatId };
+    return { ok: true, chatId, model: b.model, effort: b.effort };
+  }
+  async function chatOpen(d) {
+    const projectId = d && typeof d === 'object' ? d.projectId : null;
+    const wantResume = d && typeof d === 'object' ? d.resume : undefined;
+    const p = findProject(projectId);
+    if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
+    if (p.remote) return { ok: false, error: '원격 프로젝트는 채팅을 아직 지원하지 않습니다. 터미널로 여세요' };
+    if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
+    let resume;
+    if (wantResume !== undefined && wantResume !== null && wantResume !== '') {
+      if (!isSessionId(wantResume)) return { ok: false, error: '이어하기 세션 id가 UUID 형식이 아닙니다' };
+      resume = wantResume;
+    }
+    if (p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
+    const r = await openChatSession(p, { resume });
+    return r.ok ? { ok: true, chatId: r.chatId } : { ok: false, error: r.error };
   }
   const chatIdOk = id => CHAT_ID_RE.test(String(id || ''));
   function chatSend(chatId, d) {
@@ -235,11 +259,69 @@ function createBridge(deps) {
     catch (e) { return { ok: false, error: msg(e), commands: [] }; }
   }
   function chatList() {
-    const live = chatHost.list();
+    const live = chatHost.list().filter(s => !room.owns(s.id)); // 방 참가자 세션은 일반 채팅에 내보내지 않는다
     const ids = new Set(live.map(s => s.id));
-    for (const id of [...chatProject.keys()]) if (!ids.has(id)) chatProject.delete(id); // 저절로 닫힌 세션 정리
+    for (const id of [...chatProject.keys()]) if (!ids.has(id) && !room.owns(id)) chatProject.delete(id); // 저절로 닫힌 세션 정리
     return { ok: true, chats: live.map(s => ({ ...s, projectId: chatProject.get(s.id) || null })) };
   }
+
+  // ── 대화방 ──
+  /** 참가자 세션 열기(roomHost에 주입): 폴더 설정으로 세션을 조립해 chatHost.open까지 한다.
+   *  roomHost가 bridge 안쪽을 필요로 하므로, 순환은 이 클로저 주입으로 푼다(roomHost는 bridge를 모른다). */
+  async function openParticipant(d) {
+    const m = d && typeof d === 'object' ? d : {};
+    const v = chatProjectOk(m.projectId);
+    if (!v.ok) return v;
+    if (m.model !== undefined && m.model !== null && !validModel(m.model)) return { ok: false, error: '참가자 모델 이름이 올바르지 않습니다' };
+    if (m.effort !== undefined && m.effort !== null && !validEffort(m.effort)) return { ok: false, error: '참가자 effort가 올바르지 않습니다' };
+    const r = await openChatSession(v.p, {
+      id: typeof m.chatId === 'string' && m.chatId ? m.chatId : newChatId(),
+      model: m.model || undefined, effort: m.effort || undefined,
+      appendExtra: typeof m.appendSystemPrompt === 'string' && m.appendSystemPrompt ? m.appendSystemPrompt : undefined,
+    });
+    if (!r.ok) return r;
+    return { ok: true, model: r.model, effort: r.effort };
+  }
+  const room = roomHost || createRoomHost({
+    chatHost,
+    openParticipant,
+    onEvent: typeof onRoomEvent === 'function' ? onRoomEvent : () => {},
+    newChatId,
+    ...(typeof now === 'function' ? { now } : {}),
+  });
+  const roomIdOk = id => ROOM_ID_RE.test(String(id || ''));
+  function roomOpen(d) {
+    const m = d && typeof d === 'object' ? d : {};
+    if (Array.isArray(m.participants)) { // 모델 override는 세션을 열기 전에 미리 검증한다
+      for (const p of m.participants) {
+        const o = p && typeof p === 'object' ? p : {};
+        if (o.model !== undefined && o.model !== null && !validModel(o.model)) return { ok: false, error: '참가자 모델 이름이 올바르지 않습니다' };
+        if (o.effort !== undefined && o.effort !== null && !validEffort(o.effort)) return { ok: false, error: '참가자 effort가 올바르지 않습니다' };
+      }
+    }
+    return room.open(m).then(r => {
+      if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '방을 열지 못했습니다' };
+      return { ok: true, room: r.room, snapshot: room.get(r.room) };
+    });
+  }
+  function roomSend(d) {
+    const m = d && typeof d === 'object' ? d : {};
+    if (!roomIdOk(m.room)) return { ok: false, error: '방 id 형식이 올바르지 않습니다' };
+    if (typeof m.text !== 'string') return { ok: false, error: '보낼 내용이 없습니다' };
+    return room.send(m.room, { text: m.text });
+  }
+  const roomIdErr = { ok: false, error: '방 id 형식이 올바르지 않습니다' };
+  function roomPause(d) { const m = obj(d); return roomIdOk(m.room) ? room.pause(m.room) : { ...roomIdErr }; }
+  function roomResume(d) { const m = obj(d); return roomIdOk(m.room) ? room.resume(m.room) : { ...roomIdErr }; }
+  function roomStop(d) { const m = obj(d); return roomIdOk(m.room) ? room.stop(m.room) : { ...roomIdErr }; }
+  function roomClose(d) { const m = obj(d); return roomIdOk(m.room) ? room.close(m.room) : { ...roomIdErr }; }
+  function roomRespond(d) {
+    const m = d && typeof d === 'object' ? d : {};
+    if (!roomIdOk(m.room)) return { ...roomIdErr };
+    if (typeof m.requestId !== 'string' || !m.requestId) return { ok: false, error: '요청 id가 올바르지 않습니다' };
+    return room.respond(m.room, m);
+  }
+  function roomList() { return { ok: true, rooms: room.list() }; }
 
   /** 앱 종료·창 닫힘: 모든 채팅 세션과 실행 기록 감시를 닫는다 */
   function closeAll() {
@@ -251,6 +333,8 @@ function createBridge(deps) {
     historyList, historyRead, historySearch, runsList, runsRead, runsWatch, runsUnwatch,
     studioOrg, chatOpen, chatSend, chatRespond, chatInterrupt, chatClose, chatSetModel,
     chatSetPermissionMode, chatCommands, chatList, closeAll,
+    roomOpen, roomSend, roomPause, roomResume, roomStop, roomClose, roomRespond, roomList,
+    roomHost: room,
   };
 }
 

@@ -70,6 +70,8 @@ function makeDeps(over = {}) {
       warn: over.warn || (() => {}),
       existsSync: over.existsSync,
       watchOpts: over.watchOpts,
+      roomHost: over.roomHost,
+      onRoomEvent: over.onRoomEvent,
     },
     chatHost,
   };
@@ -415,4 +417,117 @@ test('chatOpen: claude 모드는 배정표 없음, 분담이 아니면 조직도
   assert.equal(o.appendSystemPrompt, undefined);
   assert.equal(o.env.STUDIO_ORG, undefined);
   assert.equal(o.env.GLM_TIERS, undefined);
+});
+
+// ── 대화방 ──
+function fakeRoomHost(over = {}) {
+  const calls = { open: 0, send: 0, pause: 0, resume: 0, stop: 0, close: 0, respond: 0, list: 0, closeAll: 0 };
+  const snap = over.rooms && over.rooms[0] ? over.rooms[0] : { room: 'r00000001', projectId: 'std1', state: 'running', messages: [] };
+  return {
+    calls,
+    async open(d) {
+      calls.open++; calls.openArg = d;
+      if (!(d && typeof d.problem === 'string' && d.problem.trim())) return { ok: false, error: '문제를 입력하세요' };
+      return over.openResult !== undefined ? over.openResult : { ok: true, room: 'r00000001' };
+    },
+    send(id, d) { calls.send++; calls.sendArg = [id, d]; return { ok: true }; },
+    pause(id) { calls.pause++; calls.pauseArg = id; return { ok: true }; },
+    resume(id) { calls.resume++; calls.resumeArg = id; return { ok: true }; },
+    stop(id) { calls.stop++; calls.stopArg = id; return { ok: true }; },
+    close(id) { calls.close++; calls.closeArg = id; return { ok: true }; },
+    respond(id, d) { calls.respond++; calls.respondArg = [id, d]; return { ok: true }; },
+    list() { calls.list++; return over.rooms || [snap]; },
+    get: () => snap,
+    onChatEvent: () => {},
+    owns: id => (over.owns || []).includes(id),
+    closeAll() { calls.closeAll++; },
+  };
+}
+
+test('room 래퍼: 검증(roomId·model override) 후 위임, roomOpen은 room+snapshot, roomList는 rooms', async () => {
+  await getMods();
+  const roomHost = fakeRoomHost();
+  const b = createBridge(makeDeps({ projects: [P()], roomHost }).deps);
+  assert.equal(roomHost.calls.open, 0, '아직 아무 방도 안 열었다');
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ model: 'bad model!' }] })).error, /참가자 모델 이름/);
+  assert.equal(roomHost.calls.open, 0, 'override 검증 실패로 열지도 않는다');
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ effort: 'HIGH' }] })).error, /참가자 effort/);
+  assert.equal((await b.roomOpen(null)).ok, false);
+  const r = await b.roomOpen({ projectId: 'std1', problem: '버그를 잡아라', maxRounds: 3, participants: [{ name: '알파', model: 'opus' }] });
+  assert.deepEqual(Object.keys(r).sort(), ['ok', 'room', 'snapshot']);
+  assert.equal(r.room, 'r00000001');
+  assert.equal(r.snapshot.room, 'r00000001');
+  assert.equal(roomHost.calls.openArg.problem, '버그를 잡아라');
+
+  assert.equal(b.roomSend('r12345!!', { text: 'x' }).ok, false);
+  assert.equal(b.roomSend({ room: 'r00000001' }).ok, false, 'text 없음');
+  assert.deepEqual(b.roomSend({ room: 'r00000001', text: '한마디' }), { ok: true });
+  assert.deepEqual(roomHost.calls.sendArg, ['r00000001', { text: '한마디' }]);
+  for (const [fn, arg] of [[b.roomPause, 'pause'], [b.roomResume, 'resume'], [b.roomStop, 'stop'], [b.roomClose, 'close']]) {
+    assert.equal(fn({ room: 'bad' }).ok, false);
+    assert.equal(fn({ room: 'r00000001' }).ok, true);
+    assert.equal(roomHost.calls[arg + 'Arg'], 'r00000001');
+  }
+  assert.equal(b.roomRespond({ room: 'x', requestId: 'r1' }).ok, false, 'roomId 형식');
+  assert.equal(b.roomRespond({ room: 'r00000001' }).ok, false, 'requestId 없음');
+  assert.deepEqual(b.roomRespond({ room: 'r00000001', requestId: 'req1', allow: true, always: true }), { ok: true });
+  assert.deepEqual(roomHost.calls.respondArg, ['r00000001', { room: 'r00000001', requestId: 'req1', allow: true, always: true }]);
+  const list = b.roomList();
+  assert.equal(list.ok, true);
+  assert.equal(list.rooms.length, 1);
+});
+
+test('roomOpen 통합: 참가자 세션 조립(모델·effort 덮어쓰기·지침 병합)과 chatList에서 참가자 숨김', async () => {
+  await getMods();
+  const roomEvs = [];
+  const projects = [P({ id: 'std1' }), P({ id: 'glm1', path: tmp(), mode: 'glm' })];
+  const { deps, chatHost } = makeDeps({ projects, hasKeyResult: false, onRoomEvent: ev => roomEvs.push(ev) });
+  const b = createBridge(deps);
+  assert.match((await b.roomOpen({ projectId: 'glm1', problem: 'x' })).error, /z\.ai 키가 필요합니다/);
+  assert.match((await b.roomOpen({ projectId: 'nope', problem: 'x' })).error, /프로젝트를 찾을 수 없습니다/);
+  assert.equal(chatHost.calls.open.length, 0, '검증 실패로 세션을 열지 않았다');
+
+  const chat = await b.chatOpen({ projectId: 'std1' }); // 일반 채팅 1개 — 참가자와 구분용
+  const r = await b.roomOpen({ projectId: 'std1', problem: '로그인 버그를 잡아라', participants: [{ name: '알파', model: 'opus', effort: 'low' }, { name: '베타' }] });
+  assert.equal(r.ok, true);
+  assert.match(r.room, /^r[0-9a-z]{8}$/);
+  assert.equal(r.snapshot.state, 'running');
+  assert.equal(r.snapshot.problem, '로그인 버그를 잡아라');
+  const parts = r.snapshot.participants;
+  assert.deepEqual(parts.map(p => [p.key, p.name]), [['a', '알파'], ['b', '베타']]);
+  assert.deepEqual([parts[0].model, parts[0].effort], ['opus', 'low'], '덮어쓴 값');
+  assert.deepEqual([parts[1].model, parts[1].effort], ['fable', 'high'], '안 주면 폴더 값');
+  const opens = chatHost.calls.open;
+  assert.equal(opens.length, 3, '일반 채팅 1 + 참가자 2');
+  assert.equal(opens[1].id, parts[0].chatId, '참가자 chatId를 방이 정해 준다');
+  assert.equal(opens[1].model, 'opus');
+  assert.equal(opens[1].effort, 'low');
+  assert.ok(opens[1].appendSystemPrompt.includes('작업 배정표'), '폴더 배정표는 그대로');
+  const sp = opens[1].appendSystemPrompt;
+  assert.ok(sp.includes('## 대화방 참가 지침') && sp.indexOf('작업 배정표') < sp.indexOf('## 대화방 참가 지침'), '참가자 지침이 appendSystemPrompt 끝에 붙는다');
+  assert.ok(opens[1].appendSystemPrompt.includes('알파') && opens[1].appendSystemPrompt.includes('베타의 발언'));
+  assert.ok(opens[2].appendSystemPrompt.includes('[알파의 발언]'), 'b의 지침은 상대 이름으로');
+  assert.ok(roomEvs.some(e => e.type === 'opened'), 'onRoomEvent로 방 이벤트가 나간다');
+  // 일반 채팅만 목록에 나오고 참가자 세션은 숨겨진다
+  const chats = b.chatList().chats;
+  assert.deepEqual(chats.map(s => s.id), [chat.chatId]);
+  assert.deepEqual(await b.roomClose({ room: r.room }), { ok: true });
+  assert.deepEqual(chatHost.calls.close, parts.map(p => p.chatId), '방 닫기가 참가자 세션을 닫는다');
+  assert.deepEqual(b.chatList().chats.map(s => s.id), [chat.chatId]);
+});
+
+test('buildChatSession 덮어쓰기: model·effort는 모드의 실제 모델에, appendExtra는 지침 끝에', async () => {
+  const { buildChat } = await getMods();
+  const env = { PATH: '/bin' };
+  const split = P({ mode: 'split' });
+  const over = buildChat(split, { env, key: '', home: tmp() }, { model: 'opus', effort: 'low', appendExtra: '참가자 지침' });
+  assert.equal(over.model, 'opus');
+  assert.equal(over.effort, 'low');
+  assert.ok(over.appendSystemPrompt.endsWith('참가자 지침'));
+  const plain = buildChat(split, { env, key: '', home: tmp() });
+  assert.equal(plain.model, 'fable', '덮어쓰지 않으면 폴더 값 그대로(회귀)');
+  const glm = buildChat(P({ mode: 'glm', path: tmp() }), { env, key: 'zk', home: tmp() }, { model: 'glm-4.7', effort: 'high' });
+  assert.equal(glm.model, 'glm-4.7');
+  assert.equal(glm.env.ANTHROPIC_MODEL, 'glm-4.7', 'glm 환경도 함께 따라온다');
+  assert.equal(glm.effort, 'high');
 });

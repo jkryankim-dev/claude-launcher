@@ -66,7 +66,8 @@ let ptyHost = null; // 런처 안 터미널 세션
 let ptyModule; // @lydell/node-pty (처음 쓸 때 불러옴)
 let ptyError = '';
 let chatHost = null; // 런처 안 채팅 세션(앱에 하나)
-let bridge = null; // IPC 본문(history/runs/studio/chat)
+let roomHost = null; // 대화방(bridge가 만들고 여기 참조를 받는다 — chat 이벤트 배분·종료 정리에 쓴다)
+let bridge = null; // IPC 본문(history/runs/studio/chat/room)
 let plannerHost = null; // 플래너(할 일·메모)·구글 캘린더 호스트
 let plannerTimer = null; // 마감 알림 tick(30초)
 let startSessionMod = null; // runtime/start-session.mjs(buildChatSession — 처음 쓸 때 동적 import)
@@ -269,7 +270,8 @@ function chats() {
   if (!chatHost) {
     chatHost = createChatHost({
       loadSdk: () => import('@anthropic-ai/claude-agent-sdk'),
-      onEvent: ev => sendRaw('chat:event', ev),
+      // 방 참가자 이벤트도 onChatEvent로 대화방 호스트에 흘려 준 뒤 그대로 chat:event로 나간다(렌더러는 모르는 chatId를 무시한다)
+      onEvent: ev => { if (roomHost) roomHost.onChatEvent(ev); sendRaw('chat:event', ev); },
     });
   }
   return chatHost;
@@ -306,11 +308,14 @@ function bridgeApi() {
       home: os.homedir(),
       notifyRuns: d => sendRaw('runs:changed', d),
       warn: m => console.warn(m),
+      onRoomEvent: ev => sendRaw('room:event', ev),
     });
+    roomHost = bridge.roomHost; // chats()의 onEvent가 roomHost를 늦게 결합한다(세션은 bridge를 거쳐야 열리므로 안전)
   }
   return bridge;
 }
 function closeChats() {
+  if (roomHost) roomHost.closeAll(); // 참가자 세션을 방이 먼저 정리한다
   if (chatHost) chatHost.closeAll();
   if (bridge) bridge.closeAll();
 }
@@ -688,6 +693,15 @@ function registerIpc() {
   hs('chat:setPermissionMode', (chatId, mode) => B().chatSetPermissionMode(chatId, mode));
   hs('chat:commands', chatId => B().chatCommands(chatId));
   hs('chat:list', () => B().chatList());
+  // 대화방(두 참가자의 토론) — 던지지 않는 핸들러
+  hs('room:open', d => B().roomOpen(d));
+  hs('room:send', d => B().roomSend(d));
+  hs('room:pause', d => B().roomPause(d));
+  hs('room:resume', d => B().roomResume(d));
+  hs('room:stop', d => B().roomStop(d));
+  hs('room:close', d => B().roomClose(d));
+  hs('room:respond', d => B().roomRespond(d));
+  hs('room:list', () => B().roomList());
   // 플래너(할 일·메모)·구글 캘린더 — 던지지 않는 핸들러
   const PH = () => plannerApi();
   h('planner:get', () => PH().get());

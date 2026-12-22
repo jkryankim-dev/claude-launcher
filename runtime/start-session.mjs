@@ -286,9 +286,21 @@ export function chatExtraArgs(str) {
 }
 
 /** 채팅(런처 안 화면)용 세션 구성. 환경은 터미널 세션과 완전히 같은 코드 경로(buildSession)에서 나온다.
- *  glm 모드의 configDir(대화 기록 위치)도 돌려준다. */
-export function buildChatSession(s, { env = process.env, key = '', home = os.homedir() } = {}) {
-  const b = buildSession(s, { env, key, home });
+ *  glm 모드의 configDir(대화 기록 위치)도 돌려준다. over는 대화방 참가자용 덮어쓰기(기존 호출은 그대로):
+ *  model/effort는 모드의 실제 모델(glm이면 worker, 아니면 main)을 바꾸고(환경·인자가 함께 따라온다),
+ *  appendExtra는 appendSystemPrompt 끝에 \n\n로 붙는다. */
+export function buildChatSession(s, { env = process.env, key = '', home = os.homedir() } = {}, over = {}) {
+  let sess = s;
+  const o = over && typeof over === 'object' ? over : {};
+  const om = typeof o.model === 'string' ? o.model.trim() : '';
+  const oe = typeof o.effort === 'string' ? o.effort.trim() : null;
+  if (om || oe !== null) {
+    const side = sess.mode === 'glm' ? 'worker' : 'main';
+    const cur = sess[side] || {};
+    sess = { ...sess, [side]: { ...cur, model: om || cur.model, effort: oe === null ? cur.effort : oe } };
+  }
+  const appendExtra = typeof o.appendExtra === 'string' && o.appendExtra.trim() ? o.appendExtra : '';
+  const b = buildSession(sess, { env, key, home });
   if (b.error) return { error: b.error };
   const { extraArgs: rawExtra, permissionMode } = chatExtraArgs(s.extraArgs || '');
   // --append-system-prompt는 SDK 옵션 systemPrompt.append로 보낸다(extraArgs에 중복으로 넣지 않는다). 배정표 뒤에 사용자 값을 잇는다.
@@ -298,10 +310,10 @@ export function buildChatSession(s, { env = process.env, key = '', home = os.hom
     userAppend = typeof v === 'string' ? v : '';
     extraArgs = Object.keys(restArgs).length ? restArgs : undefined;
   }
-  const appendSystemPrompt = [b.brief, userAppend].filter(Boolean).join('\n\n') || null;
+  const appendSystemPrompt = [b.brief, userAppend, appendExtra].filter(Boolean).join('\n\n') || null;
   const worker = s.mode === 'glm';
-  const model = worker ? s.worker.model : s.main.model;
-  const effort = worker ? s.worker.effort : s.main.effort;
+  const model = worker ? sess.worker.model : sess.main.model;
+  const effort = worker ? sess.worker.effort : sess.main.effort;
   return {
     env: b.env,
     model,

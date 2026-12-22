@@ -67,6 +67,16 @@ contextBridge.exposeInMainWorld('api', {
   chatList: () => call('chat:list'),
   onChatEvent: cb => subscribe('chat:event', cb),
   onChatRequestOpen: cb => subscribe('chat:request-open', cb),
+  // 대화방(두 참가자 토론)
+  roomOpen: d => call('room:open', d),
+  roomSend: d => call('room:send', d),
+  roomPause: d => call('room:pause', d),
+  roomResume: d => call('room:resume', d),
+  roomStop: d => call('room:stop', d),
+  roomClose: d => call('room:close', d),
+  roomRespond: d => call('room:respond', d),
+  roomList: () => call('room:list'),
+  onRoomEvent: cb => subscribe('room:event', cb),
   // 플래너(할 일·메모)·구글 캘린더
   plannerGet: () => call('planner:get'),
   plannerApply: (op, ...args) => call('planner:apply', op, ...args),

@@ -16,6 +16,7 @@ Windows용 Electron 앱. 폴더별 모델·effort로 Claude Code를 연다. 메�
 - 작업자 프롬프트 문안은 glm-run.mjs의 RULES_EDIT/RULES_SCAN/buildPrompt에 있다. 작업자를 더 깊게 일하게 하려면 여기를 고친다
 - `src/renderer/workspace.js` 작업 공간(지난 대화 사이드바·위임 현황/조직도 패널), `src/renderer/chat.js` 채팅 화면, `src/renderer/lib/` DOM 없는 순수 함수(마크다운 렌더러 등, 테스트 대상)
 - `src/core/chat.js` 채팅 세션 호스트(Agent SDK로 설치된 claude.exe를 화면 없이 구동), `src/core/history.js` 대화 기록(~/.claude/projects) 읽기, `src/core/runs.js` GLM 위임 기록(.glm/runs) 읽기, `src/core/bridge.js` 이들을 IPC로 잇는 로직
+- `src/core/room.js` 대화방 상태 기계(문제 하나를 채팅 참가자 a·b가 번갈아 발언하며 해결, 합의·라운드 상한·pause/stop·권한 라우팅). bridge가 `room:open·send·pause·resume·stop·close·respond·list` IPC 채널과 `room:event`로 연결하고, 화면은 `src/renderer/room.js`
 - `runtime/studio.mjs` 게임 스튜디오 조직도 도구(폴더의 `.studio/org.json` → `.claude/agents`·`.studio/roles`·CLAUDE.md 구간 생성). 폴더별 확장 옵션 `ext.studio`가 켜진 폴더를 열 때 start-session이 심는다. 기본 조직도는 `runtime/studio-org.default.json`
 - 위임 명세의 `persona: <역할 id>`는 조직도의 GLM 역할 지침·모델·effort를 작업자에 적용한다(glm-run.mjs)
 - 작업 공간 규칙: 왼쪽 콤보(#ws-project) = 활성 탭의 폴더(workspace.js setProject↔setActive 양방향). 위임 현황·조직도는 가운데 서랍 `#ws-drawer`, 우측 패널은 플래너(`src/renderer/planner.js`)
