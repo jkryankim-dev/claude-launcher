@@ -14,6 +14,11 @@ const EFFORT_RE = /^[a-z]+$/;
 const msg = e => String((e && e.message) || e || '').slice(0, 300);
 const validModel = m => typeof m === 'string' && m.length <= 200 && MODEL_RE.test(m);
 const validEffort = e => typeof e === 'string' && e.length <= 20 && EFFORT_RE.test(e);
+/** 참가자 지침에 쓸 폴더 표기: 경로의 마지막 두 마디(예: cuboerp\src). */
+function folderLabel(p) {
+  const segs = String(p || '').replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+  return segs.slice(-2).join('\\') || String(p || '');
+}
 
 function createBridge(deps) {
   const {
@@ -174,8 +179,9 @@ function createBridge(deps) {
     return { ok: true, p };
   }
   /** 세션 조립·open 공통 본문: chatOpen과 대화방 참가자가 같은 검증·환경 경로를 쓴다.
-   *  over = { model, effort, appendExtra }는 폴더 설정값을 덮어쓴다(안 주면 폴더 값 그대로). */
-  async function openChatSession(p, { id, resume, model, effort, appendExtra } = {}) {
+   *  over = { model, effort, appendExtra, forkSession }는 폴더 설정값을 덮어쓴다(안 주면 폴더 값 그대로).
+   *  forkSession은 resume과 함께일 때만 의미가 있다(원본을 복사해 새 세션 id로 참가). */
+  async function openChatSession(p, { id, resume, model, effort, appendExtra, forkSession } = {}) {
     if (p.ext && p.ext.studio === true) {
       if (p.mode !== 'split') warn('조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.');
       else {
@@ -199,6 +205,7 @@ function createBridge(deps) {
     try {
       r = await chatHost.open({
         id: chatId, cwd: p.path, env: b.env, model: b.model, effort: b.effort, resume: b.resume || undefined,
+        forkSession: b.resume && forkSession ? true : undefined,
         permissionMode: b.permissionMode || undefined, claudePath, extraArgs: b.extraArgs, appendSystemPrompt: b.appendSystemPrompt || undefined,
       });
     } catch (e) { return { ok: false, error: msg(e) }; }
@@ -274,10 +281,13 @@ function createBridge(deps) {
     if (!v.ok) return v;
     if (m.model !== undefined && m.model !== null && !validModel(m.model)) return { ok: false, error: '참가자 모델 이름이 올바르지 않습니다' };
     if (m.effort !== undefined && m.effort !== null && !validEffort(m.effort)) return { ok: false, error: '참가자 effort가 올바르지 않습니다' };
+    const resume = typeof m.resume === 'string' && m.resume ? m.resume : undefined;
     const r = await openChatSession(v.p, {
       id: typeof m.chatId === 'string' && m.chatId ? m.chatId : newChatId(),
       model: m.model || undefined, effort: m.effort || undefined,
       appendExtra: typeof m.appendSystemPrompt === 'string' && m.appendSystemPrompt ? m.appendSystemPrompt : undefined,
+      resume,
+      forkSession: resume && m.fork !== false ? true : undefined, // fork 기본값 true: 원본을 복사해 참가
     });
     if (!r.ok) return r;
     return { ok: true, model: r.model, effort: r.effort };
@@ -290,19 +300,46 @@ function createBridge(deps) {
     ...(typeof now === 'function' ? { now } : {}),
   });
   const roomIdOk = id => ROOM_ID_RE.test(String(id || ''));
-  function roomOpen(d) {
+  /** 참가자 정의의 표시 이름(오류 문구에 쓴다): 정한 이름 또는 A/B. */
+  const partWho = (o, i) => (o && typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 20) : (i === 0 ? 'A' : 'B'));
+  async function roomOpen(d) {
     const m = d && typeof d === 'object' ? d : {};
-    if (Array.isArray(m.participants)) { // 모델 override는 세션을 열기 전에 미리 검증한다
-      for (const p of m.participants) {
-        const o = p && typeof p === 'object' ? p : {};
-        if (o.model !== undefined && o.model !== null && !validModel(o.model)) return { ok: false, error: '참가자 모델 이름이 올바르지 않습니다' };
-        if (o.effort !== undefined && o.effort !== null && !validEffort(o.effort)) return { ok: false, error: '참가자 effort가 올바르지 않습니다' };
-      }
+    const raw = Array.isArray(m.participants) ? m.participants : [];
+    for (const p of raw) { // 모델 override는 세션을 열기 전에 미리 검증한다
+      const o = p && typeof p === 'object' ? p : {};
+      if (o.model !== undefined && o.model !== null && !validModel(o.model)) return { ok: false, error: '참가자 모델 이름이 올바르지 않습니다' };
+      if (o.effort !== undefined && o.effort !== null && !validEffort(o.effort)) return { ok: false, error: '참가자 effort가 올바르지 않습니다' };
     }
-    return room.open(m).then(r => {
-      if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '방을 열지 못했습니다' };
-      return { ok: true, room: r.room, snapshot: room.get(r.room) };
-    });
+    // 참가자별 폴더·이어받기: 세션을 열기 전에 전부 검증하고 표시 정보(folder·sourceTitle)를 채운다
+    const parts = [];
+    for (let i = 0; i < Math.min(raw.length, 2); i++) {
+      const o = raw[i] && typeof raw[i] === 'object' ? raw[i] : {};
+      const who = partWho(o, i);
+      const pid = typeof o.projectId === 'string' && o.projectId.trim() ? o.projectId.trim()
+        : (typeof m.projectId === 'string' ? m.projectId : '');
+      const v = chatProjectOk(pid);
+      if (!v.ok) return { ok: false, error: `${who}: ${v.error}` };
+      const out = { ...o, projectId: pid, folder: folderLabel(v.p.path) };
+      if (o.resume !== undefined && o.resume !== null && o.resume !== '') {
+        if (!isSessionId(o.resume)) return { ok: false, error: `${who}: 이어하기 세션 id가 UUID 형식이 아닙니다` };
+        let ses = null;
+        try { ses = await history.getSession(historyConfigDir(v.p), v.p.path, o.resume); } catch { /* 없는 것으로 본다 */ }
+        if (!ses) return { ok: false, error: `${who}가 고른 대화를 찾을 수 없습니다` };
+        out.resume = o.resume;
+        out.sourceTitle = String(ses.title || '').slice(0, 60) || null;
+      } else {
+        delete out.resume;
+        delete out.fork; // 새 세션 참가자는 fork를 보내지 않는다
+      }
+      parts.push(out);
+    }
+    // 두 참가자가 같은 원본 대화를 모두 그대로(fork 없이) 이어 쓰는 조합은 거부한다
+    if (parts.length === 2 && parts[0].resume && parts[0].resume === parts[1].resume && parts[0].fork === false && parts[1].fork === false) {
+      return { ok: false, error: '두 참가자가 같은 원본 대화를 그대로 이어 쓰려고 합니다. 한쪽은 복사본으로 참가하세요' };
+    }
+    const r = await room.open(parts.length ? { ...m, participants: parts } : m);
+    if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '방을 열지 못했습니다' };
+    return { ok: true, room: r.room, snapshot: room.get(r.room) };
   }
   function roomSend(d) {
     const m = d && typeof d === 'object' ? d : {};

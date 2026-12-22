@@ -382,7 +382,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
 
   // ── 공개 API ──
   async function open(opts) {
-    const { id, cwd, env, model, effort, resume, permissionMode, claudePath, appendSystemPrompt, extraArgs } = opts || {};
+    const { id, cwd, env, model, effort, resume, forkSession, permissionMode, claudePath, appendSystemPrompt, extraArgs } = opts || {};
     if (!id || typeof id !== 'string' || sessions.has(id)) {
       return { ok: false, error: sessions.has(id) ? '이미 열린 세션 id입니다' : '세션 id가 필요합니다' };
     }
@@ -417,6 +417,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     if (model) options.model = model;
     if (effort) options.effort = effort;
     if (resume) options.resume = resume;
+    if (resume && forkSession) options.forkSession = true; // 이어받기를 새 세션 id로 분기한다(resume 없이 오면 무시)
     if (permissionMode) options.permissionMode = permissionMode;
     if (claudePath) options.pathToClaudeCodeExecutable = claudePath;
     options.systemPrompt = appendSystemPrompt

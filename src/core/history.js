@@ -275,6 +275,15 @@ async function listSessions(configDir, projectPath, opts = {}) {
   return out;
 }
 
+/** 폴더의 세션 하나 요약(없으면 null). 목록에 못 들어간 오래된 세션도 파일이 있으면 찾는다. */
+async function getSession(configDir, projectPath, sessionId) {
+  const id = String(sessionId ?? '');
+  if (!id) return null;
+  const f = listFiles(projectDir(configDir, projectPath)).find(x => x.id === id || x.id.toLowerCase() === id.toLowerCase());
+  if (!f) return null;
+  return makeSession(f, await summaryOf(f));
+}
+
 /** 세션 하나의 대화. tail이면 마지막 limit개, 아니면 처음 limit개. total은 전체 Msg 수. */
 async function readTranscript(file, opts = {}) {
   const limit = num(opts.limit, 400);
@@ -358,4 +367,4 @@ async function searchSessions(configDir, projectPath, query, opts = {}) {
 
 function clearCache() { cache.clear(); reads = 0; }
 
-module.exports = { encodeProjectDir, projectDir, listSessions, readTranscript, searchSessions, cleanText, clearCache, _readCount: () => reads };
+module.exports = { encodeProjectDir, projectDir, listSessions, getSession, readTranscript, searchSessions, cleanText, clearCache, _readCount: () => reads };

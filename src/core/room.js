@@ -24,18 +24,31 @@ const AUTO_DENY_MSG = '대화방에서는 사용자에게 질문하거나 계획
 
 const msg = e => String((e && e.message) || e || '알 수 없는 오류').slice(0, 300);
 
-/** 참가자 지침: appendSystemPrompt 끝에 붙는다(순수 함수, 테스트 대상). */
-function participantBrief({ key, name, otherName, role } = {}) {
+/** 참가자 지침: appendSystemPrompt 끝에 붙는다(순수 함수, 테스트 대상).
+ *  resumed면 이전 대화 맥락 안내 단락을, otherFolder(상대 폴더 표기)가 있으면 폴더가 다르다는
+ *  주의문을 같은 폴더 문장 대신 넣는다. */
+function participantBrief({ key, name, otherName, role, resumed, otherFolder } = {}) {
+  // otherFolder: null/undefined면 같은 폴더, 문자열(비어 있어도)이면 다른 폴더(표기가 없으면 기본 문구)
+  const diff = otherFolder !== undefined && otherFolder !== null;
+  const folder = String(otherFolder || '').trim() || '상대 폴더';
   const lines = [
     '## 대화방 참가 지침',
     `너는 대화방의 참가자 \`${name}\`이고 상대 참가자는 \`${otherName}\`이다. 사용자가 낸 문제 하나를 둘이 공동으로 해결한다.`,
     '',
     `- 너에게 오는 메시지는 \`[문제]\`, \`[${otherName}의 발언]\`, \`[사용자]\` 머리표로 구분되어 들어온다.`,
     '- 상대의 말을 그대로 받아들이지 말고 검증하라. 근거를 들어 반박하거나 보완하고 같은 말을 반복하지 않는다. 한 번의 발언은 요점 위주로 쓴다.',
-    '- 같은 폴더에서 둘이 번갈아 일하므로, 파일을 바꿨으면 무엇을 바꿨는지 발언에 적는다.',
+    diff
+      ? `- 상대는 다른 폴더(\`${folder}\`)에서 일한다. 상대 폴더의 파일을 네가 직접 고치지 말고 발언으로 요청한다.`
+      : '- 같은 폴더에서 둘이 번갈아 일하므로, 파일을 바꿨으면 무엇을 바꿨는지 발언에 적는다.',
     '- 사용자에게 되묻지 않는다(AskUserQuestion·계획 모드 금지). 사용자 판단이 필요한 것은 발언에 "사용자 확인 필요:"로 적는다.',
     '- 문제가 해결됐고 더 보탤 것이 없다고 판단하면 발언의 **마지막 줄에 `[합의]` 만** 적는다. 상대가 `[합의]`를 적었더라도 동의하지 않으면 적지 말고 이유를 말한다. 양쪽이 연속으로 `[합의]`를 적으면 방이 끝난다. 합의할 때는 최종 결론을 그 발언에 정리해 넣는다.',
   ];
+  if (resumed) {
+    lines.push(
+      '',
+      '너는 이전 대화의 맥락을 가진 채 이 대화방에 참가했다. 그 대화에서 알게 된 사실·결정·파일 상태를 근거로 발언하되, 상대는 그 대화를 보지 못했으므로 필요한 배경은 발언에 직접 적어 준다.',
+    );
+  }
   if (role) lines.push('', `너의 역할: ${role}`);
   return lines.join('\n');
 }
@@ -84,7 +97,12 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
       room: room.id, projectId: room.projectId, title: room.title, problem: room.problem,
       state: room.state, reason: room.reason, turn: room.turn, round: room.round, maxRounds: room.maxRounds,
       createdAt: room.createdAt,
-      participants: ['a', 'b'].map(k => ({ key: k, name: room.parts[k].name, role: room.parts[k].role || null, chatId: room.parts[k].chatId, model: room.parts[k].model, effort: room.parts[k].effort })),
+      participants: ['a', 'b'].map(k => ({
+        key: k, name: room.parts[k].name, role: room.parts[k].role || null, chatId: room.parts[k].chatId,
+        model: room.parts[k].model, effort: room.parts[k].effort,
+        projectId: room.parts[k].projectId, resume: room.parts[k].resume || null, fork: !!room.parts[k].fork,
+        sessionId: room.parts[k].sessionId || null, sourceTitle: room.parts[k].sourceTitle || null,
+      })),
       messages: room.msgs.map(m => ({ ...m })),
       pending: room.pending.map(p => ({ ...p })),
     };
@@ -96,15 +114,20 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
     if (s.length <= RELAY_MAX) return s;
     return s.slice(0, RELAY_MAX) + `\n…(이하 생략, 전체 ${s.length}자)`;
   }
-  /** b가 처음 받는 메시지에는 문제 본문을 앞에 실어 준다(b는 대화 시작을 못 봤으므로). */
+  /** b가 처음 받는 메시지에는 문제 본문을 앞에 실어 준다(b는 대화 시작을 못 봤으므로).
+   *  이어받은 참가자면 맨 앞에 대화방 시작 머리줄이 붙는다. */
   function deliverTo(room, to, text) {
     if (to !== 'b' || !room.firstToB) return text;
     room.firstToB = false;
-    return `[문제]\n${room.problem}\n\n${text}`;
+    return startHead(room, 'b') + `[문제]\n${room.problem}\n\n${text}`;
   }
   /** 보류 중인 사용자 메시지를 순서대로 [사용자] 머리표 묶음으로(릴레이 문서 맨 앞에 붙는다). */
   const userBlocks = texts => texts.map(t => `[사용자]\n${t}\n\n`).join('');
   const relay = (room, from, utterance) => `[${room.parts[from].name}의 발언]\n${relayBody(utterance)}`;
+  /** 이어받은 참가자가 받는 첫 메시지의 머리줄(새 세션 참가자는 빈 문자열). */
+  const startHead = (room, key) => room.parts[key].resume
+    ? `[대화방 시작] 지금부터 상대 참가자(${room.parts[key === 'a' ? 'b' : 'a'].name})와 함께 아래 문제를 푼다. 이전 대화의 맥락을 활용한다.\n\n`
+    : '';
 
   /** 방을 done으로 끝낸다. 진행 중 턴은 무효화한다(뒤늦은 result 무시). */
   function finish(room, reason) {
@@ -210,6 +233,10 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
     const key = room.parts.a.chatId === chatId ? 'a' : 'b';
     const type = ev.type;
     const live = room.state === 'running' || room.state === 'paused';
+    if (type === 'init') { // 분기·이어받기로 생긴 실제 Claude 세션 id를 참가자에 기록한다
+      if (typeof ev.sessionId === 'string' && ev.sessionId) room.parts[key].sessionId = ev.sessionId;
+      return;
+    }
     if (type === 'assistant') {
       if (!live) return;
       for (const b of Array.isArray(ev.blocks) ? ev.blocks : []) {
@@ -239,14 +266,14 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
       emit(room, { type: 'request-done', from: key, requestId: ev.requestId, outcome: ev.outcome });
       return;
     }
-    if (type === 'error') {
-      if (room.closing || room.state === 'done' || room.state === 'opening') return;
-      failRoom(room, key, ev.message || '참가자 세션 오류');
-      return;
-    }
-    if (type === 'closed') {
-      if (room.closing || room.state === 'done' || room.state === 'opening') return; // 방이 닫는 중·끝난 뒤는 오류 아님
-      failRoom(room, key, '참가자 세션이 닫혔다');
+    if (type === 'error' || type === 'closed') {
+      if (room.closing || room.state === 'done') return;
+      if (room.state === 'opening') { // 여는 중에 죽은 참가자: 열기 실패로 처리한다(open이 마무리에서 확인)
+        if (!room.pendingFail) room.pendingFail = { from: key, message: type === 'error' ? (ev.message || '참가자 세션 오류') : '참가자 세션이 닫혔다' };
+        return;
+      }
+      if (type === 'error') failRoom(room, key, ev.message || '참가자 세션 오류');
+      else failRoom(room, key, '참가자 세션이 닫혔다');
       return;
     }
   }
@@ -264,13 +291,18 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
   }
 
   // ── 참가자 정규화 ──
-  function defPart(v, defName) {
+  function defPart(v, defName, roomProjectId) {
     const o = v && typeof v === 'object' ? v : {};
     return {
       name: typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, NAME_MAX) : defName,
       role: typeof o.role === 'string' && o.role.trim() ? o.role.trim().slice(0, ROLE_MAX) : null,
       model: typeof o.model === 'string' && o.model.trim() ? o.model.trim() : null,
       effort: typeof o.effort === 'string' && o.effort.trim() ? o.effort.trim() : null,
+      projectId: typeof o.projectId === 'string' && o.projectId.trim() ? o.projectId.trim() : roomProjectId,
+      resume: typeof o.resume === 'string' && o.resume.trim() ? o.resume.trim() : null,
+      fork: o.fork === false ? false : true, // 기본: 원본 대화를 복사(분기)해 참가
+      folder: typeof o.folder === 'string' && o.folder.trim() ? o.folder.trim().slice(0, 80) : null, // 지침용 폴더 표기(bridge가 채운다)
+      sourceTitle: typeof o.sourceTitle === 'string' && o.sourceTitle.trim() ? o.sourceTitle.trim().slice(0, 60) : null,
     };
   }
   /** 정수 1–30만 받고, 범위 밖·숫자 아님은 기본값으로 고정한다. */
@@ -279,41 +311,50 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
   }
 
   // ── 조작 ──
+  /** 방 열기 실패 정리: 이미 연 참가자 세션을 닫고 소유 기록·방을 지운다(opened 이벤트는 아직 나가지 않았다). */
+  function abortOpen(room) {
+    for (const kk of ['a', 'b']) {
+      const cid = room.parts[kk].chatId;
+      if (cid) { try { chatHost.close(cid); } catch { /* 이미 닫힘 */ } }
+    }
+    for (const kk of ['a', 'b']) { const cid = room.parts[kk].chatId; if (cid) chatOwners.delete(cid); }
+    rooms.delete(room.id);
+  }
   async function open(d) {
     const o = d && typeof d === 'object' ? d : {};
     if (typeof o.projectId !== 'string' || !o.projectId.trim()) return { ok: false, error: '프로젝트 id가 필요합니다' };
     const problem = typeof o.problem === 'string' ? o.problem.trim() : '';
     if (!problem) return { ok: false, error: '문제를 입력하세요' };
     if (problem.length > PROBLEM_MAX) return { ok: false, error: `문제가 너무 깁니다 (최대 ${PROBLEM_MAX}자)` };
-    const defs = [defPart((Array.isArray(o.participants) ? o.participants : [])[0], 'A'), defPart((Array.isArray(o.participants) ? o.participants : [])[1], 'B')];
+    const roomPid = o.projectId.trim();
+    const defs = [defPart((Array.isArray(o.participants) ? o.participants : [])[0], 'A', roomPid), defPart((Array.isArray(o.participants) ? o.participants : [])[1], 'B', roomPid)];
     const title = typeof o.title === 'string' && o.title.trim() ? o.title.trim().slice(0, TITLE_MAX)
       : problem.split(/\r?\n/)[0].slice(0, 40);
     const room = {
-      id: mkRoomId(), projectId: o.projectId.trim(), title, problem,
+      id: mkRoomId(), projectId: roomPid, title, problem,
       state: 'opening', reason: null, turn: null, round: 1, maxRounds: clampRounds(o.maxRounds), createdAt: at(), seq: 0,
       parts: {
-        a: { key: 'a', name: defs[0].name, role: defs[0].role, model: defs[0].model, effort: defs[0].effort, chatId: null },
-        b: { key: 'b', name: defs[1].name, role: defs[1].role, model: defs[1].model, effort: defs[1].effort, chatId: null },
+        a: { key: 'a', ...defs[0], chatId: null, sessionId: null },
+        b: { key: 'b', ...defs[1], chatId: null, sessionId: null },
       },
       msgs: [], pending: [], userQueue: [], turnTexts: [],
-      turnSeq: 0, awaitSeq: null, lastUtter: null, deferred: null, firstToB: true, closing: false,
+      turnSeq: 0, awaitSeq: null, lastUtter: null, deferred: null, firstToB: true, closing: false, pendingFail: null,
     };
     while (rooms.has(room.id)) room.id = mkRoomId();
     rooms.set(room.id, room);
     for (const k of ['a', 'b']) {
       const part = room.parts[k];
+      const other = room.parts[k === 'a' ? 'b' : 'a'];
       const chatId = mkChatId();
-      const brief = participantBrief({ key: k, name: part.name, otherName: room.parts[k === 'a' ? 'b' : 'a'].name, role: part.role });
+      const brief = participantBrief({
+        key: k, name: part.name, otherName: other.name, role: part.role,
+        resumed: !!part.resume, otherFolder: part.projectId === other.projectId ? null : (other.folder || ''),
+      });
       let r;
-      try { r = await openParticipant({ chatId, projectId: room.projectId, key: k, model: part.model, effort: part.effort, appendSystemPrompt: brief }); }
+      try { r = await openParticipant({ chatId, projectId: part.projectId, key: k, model: part.model, effort: part.effort, appendSystemPrompt: brief, resume: part.resume, fork: part.fork }); }
       catch (e) { r = { ok: false, error: msg(e) }; }
       if (!r || r.ok !== true) {
-        for (const kk of ['a', 'b']) { // 이미 연 쪽을 닫는다
-          const cid = room.parts[kk].chatId;
-          if (cid) { try { chatHost.close(cid); } catch { /* 이미 닫힘 */ } }
-        }
-        for (const kk of ['a', 'b']) { const cid = room.parts[kk].chatId; if (cid) chatOwners.delete(cid); }
-        rooms.delete(room.id);
+        abortOpen(room);
         return { ok: false, error: (r && r.error) || '참가자 세션을 열지 못했습니다' };
       }
       part.chatId = chatId;
@@ -321,9 +362,14 @@ function createRoomHost({ chatHost, openParticipant, onEvent = () => {}, newChat
       if (typeof r.effort === 'string') part.effort = r.effort;
       chatOwners.set(chatId, room.id);
     }
+    if (room.pendingFail) { // 여는 동안 참가자 세션이 죽었다(resume 대상 없음 등) — 열기 실패로 끝낸다
+      const pf = room.pendingFail;
+      abortOpen(room);
+      return { ok: false, error: `참가자 ${room.parts[pf.from].name}: ${pf.message}` };
+    }
     room.state = 'running';
     emit(room, { type: 'opened', snapshot: snapshot(room) });
-    startTurn(room, 'a', `[문제]\n${room.problem}\n\n먼저 발언한다.`);
+    startTurn(room, 'a', startHead(room, 'a') + `[문제]\n${room.problem}\n\n먼저 발언한다.`);
     // 첫 메시지 전송이 실패해도 방은 이미 opened 이벤트로 화면에 나갔다 — error 상태의 방으로 돌려준다(실패로 돌리면 화면에 방만 남는다)
     return { ok: true, room: room.id };
   }

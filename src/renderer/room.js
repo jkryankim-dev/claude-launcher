@@ -35,19 +35,58 @@ window.RoomUI = (() => {
     if (e) { e.textContent = msg; e.hidden = false; }
   }
 
+  const sessLoadN = { a: 0, b: 0 }; // 참가자별 세션 목록 불러오기 차례 번호(옛 응답 무시용)
+
   function open(project) {
     if (!canRoom()) { deps.toast('이 앱 버전에서는 대화방을 쓸 수 없습니다 (앱 업데이트 필요)', 'warn'); return; }
     if (project && project.remote) { deps.toast('원격 폴더에서는 대화방을 쓸 수 없습니다', 'warn'); return; }
-    // GLM만 폴더는 GLM 모델만, 그 밖은 Claude 모델만(다른 쪽 모델 id는 그 엔드포인트에서 거부된다)
-    const wantGlm = !!(project && project.mode === 'glm');
-    const groups = window.TIERUI ? TIERUI.modelGroups(deps.models('glm'), deps.models('claude'), []).filter((g, i) => (i === 0) === wantGlm) : [];
-    const modelOpts = '<option value="">폴더 기본값</option>'
-      + groups.filter(g => g.options.length).map(g => `<optgroup label="${esc(g.label)}">${g.options.map(o => `<option value="${esc(o.id)}">${esc(o.label)}${o.missing ? ' (목록에 없음)' : ''}</option>`).join('')}</optgroup>`).join('');
+    const projects = (deps.projects() || []).filter(p => p && p.id && !p.remote);
+    if (!projects.length) { deps.toast('참가자로 쓸 수 있는 로컬 폴더가 없습니다', 'warn'); return; }
+    const defPid = projects.some(p => p.id === (project && project.id)) ? project.id : projects[0].id;
+    // 폴더 이름 표기는 앱의 다른 곳과 같은 관례(프로젝트 이름)를 쓴다
+    const folderOpts = pid => projects.map(p => `<option value="${esc(p.id)}"${p.id === pid ? ' selected' : ''}>${esc(p.name || p.id)}</option>`).join('');
+    // 모델 선택지는 그 참가자 폴더의 모드에 맞춰 거른다: GLM만 폴더는 GLM 그룹, 그 밖은 Claude 그룹
+    const modelOpts = pid => {
+      const p = projects.find(x => x.id === pid) || null;
+      const wantGlm = !!(p && p.mode === 'glm');
+      const groups = window.TIERUI ? TIERUI.modelGroups(deps.models('glm'), deps.models('claude'), []).filter((g, i) => (i === 0) === wantGlm) : [];
+      return '<option value="">폴더 기본값</option>'
+        + groups.filter(g => g.options.length).map(g => `<optgroup label="${esc(g.label)}">${g.options.map(o => `<option value="${esc(o.id)}">${esc(o.label)}${o.missing ? ' (목록에 없음)' : ''}</option>`).join('')}</optgroup>`).join('');
+    };
     const part = (key, label) => `<fieldset class="ro-p"><legend>참가자 ${label}</legend>
 <label class="field"><span>이름</span><input type="text" class="ro-name" data-p="${key}" value="${label}" maxlength="20"></label>
-<label class="field"><span>모델</span><select class="ro-model" data-p="${key}" aria-label="참가자 ${label} 모델">${modelOpts}</select></label>
+<label class="field"><span>폴더</span><select class="ro-project" data-p="${key}" aria-label="참가자 ${label} 폴더">${folderOpts(defPid)}</select></label>
+<label class="field"><span>모델</span><select class="ro-model" data-p="${key}" aria-label="참가자 ${label} 모델">${modelOpts(defPid)}</select></label>
+<label class="field"><span>세션</span><select class="ro-session" data-p="${key}" aria-label="참가자 ${label} 세션"><option value="">새 세션</option><option value="" disabled>불러오는 중…</option></select></label>
+<label class="ro-fork" data-p="${key}" hidden><input type="checkbox" class="ro-forkbox" data-p="${key}" checked><span>원본 대화는 그대로 두고 복사본으로 참가 (권장)</span></label>
+<p class="ro-fork-warn" data-p="${key}" hidden>원본 대화에 방의 발언이 이어 쓰입니다. 그 대화가 다른 곳에서 열려 있으면 닫고 시작하세요.</p>
+<p class="ro-sess-err" data-p="${key}" hidden></p>
 <label class="field"><span>역할 (선택)</span><input type="text" class="ro-role" data-p="${key}" placeholder="예: 해결안을 내는 쪽 / 반례를 찾는 쪽"></label>
 </fieldset>`;
+    /** 참가자 세션 목록: 그 폴더의 지난 대화(최근 순, 최대 50개)를 기존 historyList로 불러온다.
+     *  폴더를 빠르게 바꾸면 늦게 온 옛 응답이 새 목록을 덮어쓰지 않게 차례 번호로 가린다. */
+    const loadSessions = async (root, key, pid) => {
+      const sel = $(`.ro-session[data-p="${key}"]`, root);
+      const errEl = $(`.ro-sess-err[data-p="${key}"]`, root);
+      const n = ++sessLoadN[key];
+      sel.innerHTML = '<option value="">새 세션</option><option value="" disabled>불러오는 중…</option>';
+      errEl.textContent = '';
+      errEl.hidden = true;
+      let r = null;
+      try { r = await api.historyList(pid, { limit: 50 }); }
+      catch (e) { r = { ok: false, error: deps.errMsg(e) }; }
+      if (n !== sessLoadN[key]) return; // 이미 다음 불러오기가 시작됐다
+      if (!r || !r.ok) { // 실패하면 "새 세션"만 남기고 한 줄 오류
+        sel.innerHTML = '<option value="">새 세션</option>';
+        errEl.textContent = (r && r.error) || '지난 대화를 불러오지 못했습니다';
+        errEl.hidden = false;
+        return;
+      }
+      const now = Date.now();
+      const opts = (Array.isArray(r.sessions) ? r.sessions : [])
+        .map(s => `<option value="${esc(s.id)}">${esc(clip(s.title || '(제목 없음)', 60))} · ${esc(window.FMT ? FMT.relTime(s.updatedAt, now) : '')}</option>`).join('');
+      sel.innerHTML = `<option value="">새 세션</option>${opts}`;
+    };
     openDlg(`<form class="dlg-body" id="room-open" autocomplete="off">
 <div class="dlg-head"><h2>대화방 열기</h2><button type="button" class="icon-btn" data-act="close" aria-label="닫기">✕</button></div>
 <p class="muted">문제 하나를 적으면 두 참가자가 번갈아 발언하며 함께 해결합니다. 지켜보다가 한마디 끼어들 수 있습니다.</p>
@@ -63,31 +102,56 @@ window.RoomUI = (() => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); root.requestSubmit(); }
       });
       root.addEventListener('click', e => { if (e.target.closest('[data-act="close"]')) closeDlg(); });
+      for (const key of ['a', 'b']) {
+        const projSel = $(`.ro-project[data-p="${key}"]`, root);
+        const modelSel = $(`.ro-model[data-p="${key}"]`, root);
+        const sessSel = $(`.ro-session[data-p="${key}"]`, root);
+        const forkRow = $(`.ro-fork[data-p="${key}"]`, root);
+        const forkBox = $(`.ro-forkbox[data-p="${key}"]`, root);
+        const warnEl = $(`.ro-fork-warn[data-p="${key}"]`, root);
+        const syncForkUi = () => {
+          forkRow.hidden = !sessSel.value;
+          warnEl.hidden = !sessSel.value || forkBox.checked;
+        };
+        projSel.addEventListener('change', () => { // 폴더를 바꾸면 모델 목록과 지난 대화 목록을 다시 채운다
+          modelSel.innerHTML = modelOpts(projSel.value);
+          sessSel.value = '';
+          syncForkUi();
+          loadSessions(root, key, projSel.value);
+        });
+        sessSel.addEventListener('change', syncForkUi);
+        forkBox.addEventListener('change', syncForkUi);
+        loadSessions(root, key, projSel.value);
+      }
       root.addEventListener('submit', async e => {
         e.preventDefault();
-        const problem = ta.value.trim();
-        if (!problem) { showErr(root, '문제를 입력하세요'); return; }
-        let rounds = Number.parseInt($('#ro-rounds', root).value, 10);
-        if (!Number.isFinite(rounds)) rounds = 8;
-        rounds = Math.max(1, Math.min(30, rounds));
-        const participants = ['a', 'b'].map(k => {
-          const out = { name: $(`.ro-name[data-p="${k}"]`, root).value.trim() };
-          const model = $(`.ro-model[data-p="${k}"]`, root).value;
-          const role = $(`.ro-role[data-p="${k}"]`, root).value.trim();
-          if (model) out.model = model;
-          if (role) out.role = role;
-          return out;
-        });
+        const form = {
+          projectId: defPid,
+          problem: ta.value,
+          rounds: Number.parseInt($('#ro-rounds', root).value, 10),
+          participants: ['a', 'b'].map(k => ({
+            key: k,
+            name: $(`.ro-name[data-p="${k}"]`, root).value.trim(),
+            projectId: $(`.ro-project[data-p="${k}"]`, root).value,
+            model: $(`.ro-model[data-p="${k}"]`, root).value,
+            role: $(`.ro-role[data-p="${k}"]`, root).value.trim(),
+            resume: $(`.ro-session[data-p="${k}"]`, root).value,
+            fork: $(`.ro-forkbox[data-p="${k}"]`, root).checked,
+          })),
+        };
+        const v = ROOMVIEW.validateRoomForm(form);
+        if (!v.ok) { showErr(root, v.error); return; }
+        const req = ROOMVIEW.buildRoomRequest(form);
         const btn = $('button[type="submit"]', root);
         btn.disabled = true;
         let r;
-        try { r = await api.roomOpen({ projectId: project.id, problem, maxRounds: rounds, participants }); }
+        try { r = await api.roomOpen(req); }
         catch (er) { btn.disabled = false; showErr(root, deps.errMsg(er)); return; }
         btn.disabled = false;
         if (!r || !r.ok) { showErr(root, (r && r.error) || '대화방을 열지 못했습니다'); return; }
         closeDlg();
         if (r.room && !rooms.has(r.room)) {
-          const snap = r.snapshot || { room: r.room, projectId: project.id, title: '', problem, state: 'opening', reason: null, turn: null, round: 0, maxRounds: rounds, createdAt: 0, participants: [], messages: [], pending: [] };
+          const snap = r.snapshot || { room: r.room, projectId: req.projectId, title: '', problem: req.problem, state: 'opening', reason: null, turn: null, round: 0, maxRounds: req.maxRounds, createdAt: 0, participants: [], messages: [], pending: [] };
           createView(project, snap);
           deps.onSession(r.room);
         }
@@ -99,8 +163,8 @@ window.RoomUI = (() => {
   const VIEW_HTML = `
 <div class="room-head">
   <span class="room-title"></span>
-  <span class="room-badge a"><i class="rb-live" aria-hidden="true"></i><b class="rb-name"></b><span class="rb-model"></span></span>
-  <span class="room-badge b"><i class="rb-live" aria-hidden="true"></i><b class="rb-name"></b><span class="rb-model"></span></span>
+  <span class="room-badge a"><i class="rb-live" aria-hidden="true"></i><b class="rb-name"></b><span class="rb-mark" aria-hidden="true"></span><span class="rb-model"></span></span>
+  <span class="room-badge b"><i class="rb-live" aria-hidden="true"></i><b class="rb-name"></b><span class="rb-mark" aria-hidden="true"></span><span class="rb-model"></span></span>
   <span class="room-status muted"></span>
   <span class="room-round"></span>
   <span class="grow"></span>
@@ -144,14 +208,22 @@ window.RoomUI = (() => {
   }
 
   // ── 머리줄·문제 카드
+  /** 참가자 폴더의 표시 이름(프로젝트 목록에서). 못 찾으면 id 그대로. */
+  const projectNameOf = pid => {
+    const p = (deps.projects() || []).find(x => x && x.id === pid);
+    return p ? (p.name || pid) : pid;
+  };
   function renderHead(v) {
     const s = v.snap;
     v.titleEl.textContent = s.title || clip(s.problem, 24) || '대화방';
     v.titleEl.title = s.title || s.problem || '';
     for (const [k, badge] of [['a', v.badgeA], ['b', v.badgeB]]) {
       badge.classList.toggle('on', s.state === 'running' && s.turn === k);
-      $('.rb-name', badge).textContent = ROOMVIEW.participantName(s, k);
       const p = (Array.isArray(s.participants) ? s.participants : []).find(x => x && x.key === k) || {};
+      const b = ROOMVIEW.participantBadge(p, s.projectId, projectNameOf(p.projectId));
+      $('.rb-name', badge).textContent = b.label;
+      $('.rb-mark', badge).textContent = b.mark; // 이어받은 참가자 표식(↪)
+      badge.title = b.tooltip; // 이어받은 대화 제목·다른 폴더 이름
       $('.rb-model', badge).textContent = window.FMT ? FMT.shortModel(p.model || '') : (p.model || '');
     }
     v.statusEl.textContent = ROOMVIEW.roomStatusText(s);

@@ -319,3 +319,21 @@ test('readTranscript: 없는 파일·빈 파일도 던지지 않는다', async (
   fs.writeFileSync(empty, '');
   assert.deepEqual(await h.readTranscript(empty), { messages: [], total: 0, truncated: false });
 });
+
+test('getSession: 폴더의 세션 하나 요약(대화방 이어받기용) — 있음·없음·다른 폴더·빈 값', async () => {
+  const { c, dir } = mkproj();
+  write(path.join(dir, sid(1) + '.jsonl'), [
+    user('계산서 목록 점검 첫 글', { ts: '2026-02-01T00:00:00Z' }),
+    { type: 'custom-title', customTitle: '계산서 점검', sessionId: sid(1) },
+  ]);
+  const s = await h.getSession(c, PROJ, sid(1));
+  assert.equal(s.id, sid(1));
+  assert.equal(s.title, '계산서 점검');
+  assert.equal(s.firstPrompt, '계산서 목록 점검 첫 글');
+  assert.ok('file' in s, 'Session 모양 그대로');
+  assert.equal(await h.getSession(c, PROJ, sid(2)), null, '없는 세션');
+  assert.equal(await h.getSession(c, 'C:\\dev\\다른폴더', sid(1)), null, '다른 폴더의 세션은 못 찾는다');
+  assert.equal(await h.getSession(c, PROJ, ''), null, '빈 id');
+  assert.equal(await h.getSession(c, PROJ, null), null, 'null id');
+  assert.equal(await h.getSession(tmp(), PROJ, sid(1)), null, 'configDir가 없으면 null');
+});

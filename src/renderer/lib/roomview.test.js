@@ -2,7 +2,7 @@
 // 대화방 화면용 순수 함수 테스트: src/renderer/lib/roomview.js
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { roomStatusText, roomControls, stripAgreeMark, conclusionText, applyRoomEvent, participantName } = require('./roomview');
+const { roomStatusText, roomControls, stripAgreeMark, conclusionText, applyRoomEvent, participantName, participantBadge, validateRoomForm, buildRoomRequest } = require('./roomview');
 
 const snap = over => ({
   room: 'r1', projectId: 'p1', title: '제목', problem: '문제', state: 'running', reason: null,
@@ -160,4 +160,78 @@ test('applyRoomEvent: closed·모르는 type·못 쓰는 입력', () => {
   assert.equal(applyRoomEvent(s0, null), s0);
   assert.equal(applyRoomEvent(s0, {}), s0);
   assert.equal(applyRoomEvent(null, { type: 'message' }), null, '스냅숏이 없으면 null');
+});
+
+// ── 참가자 배지 표기 ──
+test('participantBadge: 이어받음 표식·툴팁(복사본 구분)·다른 폴더', () => {
+  assert.deepEqual(participantBadge({ key: 'a', name: '알파' }, 'p1', '이름'),
+    { label: '알파', mark: '', tooltip: '' }, '새 세션 참가자');
+  assert.deepEqual(participantBadge({ key: 'a', name: '알파', projectId: 'p1', resume: 'u1', fork: true, sourceTitle: '계산서 점검' }, 'p1', ''),
+    { label: '알파', mark: '↪', tooltip: '이어받은 대화: 계산서 점검 (복사본)' }, '복사본 참가');
+  assert.deepEqual(participantBadge({ key: 'b', name: '베타', projectId: 'p1', resume: 'u1', fork: false, sourceTitle: '취소리스트' }, 'p1', ''),
+    { label: '베타', mark: '↪', tooltip: '이어받은 대화: 취소리스트' }, '원본 그대로 참가');
+  assert.deepEqual(participantBadge({ key: 'b', name: '베타', projectId: 'p2' }, 'p1', 'tax'),
+    { label: '베타', mark: '', tooltip: '폴더: tax' }, '폴더만 다른 참가자');
+  assert.deepEqual(participantBadge({ key: 'a', name: '알파', projectId: 'p2', resume: 'u1', fork: true, sourceTitle: '제목' }, 'p1', 'tax'),
+    { label: '알파', mark: '↪', tooltip: '이어받은 대화: 제목 (복사본)\n폴더: tax' }, '이어받음 + 다른 폴더');
+  assert.equal(participantBadge({ key: 'a', name: '알파', resume: 'u1', fork: undefined, sourceTitle: '' }, 'p1', '').tooltip,
+    '이어받은 대화: (제목 없음) (복사본)', 'fork/sourceTitle이 없으면 복사본·(제목 없음)');
+  assert.equal(participantBadge({ key: 'b' }, 'p1', '').label, 'B', '이름이 비었으면 key 이름');
+  assert.equal(participantBadge({ name: '이름' }, 'p1', '').mark, '', 'projectId 없으면 폴더 툴팁 없음');
+  assert.deepEqual(participantBadge(null, 'p1', 'x'), { label: '', mark: '', tooltip: '' }, '못 쓰는 입력');
+});
+
+// ── 방 열기 양식 검증 ──
+test('validateRoomForm: 문제 비었음·왕복 상한 범위·같은 대화 이중 원본', () => {
+  const form = over => ({
+    projectId: 'p1', problem: '문제', rounds: 8,
+    participants: [{ key: 'a', name: 'A', resume: '', fork: true }, { key: 'b', name: 'B', resume: '', fork: true }],
+    ...over,
+  });
+  assert.deepEqual(validateRoomForm(form()), { ok: true });
+  assert.deepEqual(validateRoomForm(form({ problem: '  ' })), { ok: false, error: '문제를 입력하세요' });
+  assert.deepEqual(validateRoomForm(null), { ok: false, error: '문제를 입력하세요' });
+  assert.equal(validateRoomForm(form({ problem: undefined })).ok, false, '문제 없음');
+  for (const bad of [0, -1, 31, 4.5]) {
+    assert.equal(validateRoomForm(form({ rounds: bad })).ok, false, `rounds ${bad}는 거부`);
+    assert.match(validateRoomForm(form({ rounds: bad })).error, /왕복 상한/);
+  }
+  assert.equal(validateRoomForm(form({ rounds: 1 })).ok, true, '경계 1');
+  assert.equal(validateRoomForm(form({ rounds: 30 })).ok, true, '경계 30');
+  assert.equal(validateRoomForm(form({ rounds: NaN })).ok, true, '비었으면(NaN) 기본값으로 통과');
+  assert.equal(validateRoomForm(form({ rounds: '8' })).ok, true, '문자열 숫자도 숫자로 본다');
+  assert.equal(validateRoomForm(form({ participants: [{ resume: 'u1', fork: false }, { resume: 'u1', fork: false }] })).ok, false, '같은 대화 둘 다 원본');
+  assert.match(validateRoomForm(form({ participants: [{ resume: 'u1', fork: false }, { resume: 'u1', fork: false }] })).error, /같은 원본 대화/);
+  assert.equal(validateRoomForm(form({ participants: [{ resume: 'u1', fork: false }, { resume: 'u1', fork: true }] })).ok, true, '하나라도 fork면 허용');
+  assert.equal(validateRoomForm(form({ participants: [{ resume: 'u1' }, { resume: 'u2', fork: false }] })).ok, true, '다른 대화 조합은 허용');
+  assert.equal(validateRoomForm(form({ participants: [{ resume: 'u1', fork: false }, {}] })).ok, true, '한쪽만 이어받음');
+});
+
+// ── 방 열기 요청 조립 ──
+test('buildRoomRequest: 새 세션은 resume·fork 생략, 참가자 폴더는 방 폴더와 같으면 생략', () => {
+  const form = {
+    projectId: 'p1', problem: '  문제  ', rounds: 8,
+    participants: [
+      { key: 'a', name: '알파', projectId: 'p1', model: '', role: '', resume: '', fork: true },
+      { key: 'b', name: '베타', projectId: 'p2', model: 'opus', role: '반례 찾기', resume: 'u1', fork: false },
+    ],
+  };
+  assert.deepEqual(buildRoomRequest(form), {
+    projectId: 'p1', problem: '문제', maxRounds: 8,
+    participants: [
+      { name: '알파' },
+      { name: '베타', projectId: 'p2', model: 'opus', role: '반례 찾기', resume: 'u1', fork: false },
+    ],
+  });
+  // 이어받으면 fork 기본 true
+  const f2 = { projectId: 'p1', problem: 'x', rounds: 3, participants: [{ name: 'A', resume: 'u1', fork: true }, { name: 'B' }] };
+  assert.deepEqual(buildRoomRequest(f2).participants, [{ name: 'A', resume: 'u1', fork: true }, { name: 'B' }]);
+  // rounds: 비면 8, 범위 밖은 안쪽으로 모은다, 참가자가 없어도 모양은 유지
+  assert.equal(buildRoomRequest({ projectId: 'p1', problem: 'x', participants: [] }).maxRounds, 8);
+  assert.equal(buildRoomRequest({ projectId: 'p1', problem: 'x', rounds: 99, participants: [] }).maxRounds, 30);
+  assert.equal(buildRoomRequest({ projectId: 'p1', problem: 'x', rounds: 0, participants: [] }).maxRounds, 1);
+  assert.equal(buildRoomRequest({ projectId: 'p1', problem: 'x', rounds: 4.4, participants: [] }).maxRounds, 4);
+  assert.deepEqual(buildRoomRequest(null), { projectId: '', problem: '', maxRounds: 8, participants: [] }, '못 쓰는 입력');
+  // 세 참가자가 와도 두 개만
+  assert.equal(buildRoomRequest({ projectId: 'p1', problem: 'x', participants: [{ name: '1' }, { name: '2' }, { name: '3' }] }).participants.length, 2);
 });

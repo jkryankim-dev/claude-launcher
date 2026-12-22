@@ -531,3 +531,97 @@ test('buildChatSession 덮어쓰기: model·effort는 모드의 실제 모델에
   assert.equal(glm.env.ANTHROPIC_MODEL, 'glm-4.7', 'glm 환경도 함께 따라온다');
   assert.equal(glm.effort, 'high');
 });
+
+// ── 대화방: 참가자별 폴더·이어받기(fork) ──
+const UUID2 = '99999999-8888-7777-6666-555555555555';
+
+test('roomOpen 참가자 검증: 없는 폴더·원격·UUID·기록에 없는 대화·같은 대화 이중 원본(모두 세션 열기 전)', async () => {
+  await getMods();
+  const home = tmp(), proj = tmp();
+  writeSession(path.join(home, '.claude'), proj, UUID, '대화 A');
+  const projects = [
+    P({ path: proj }),
+    P({ id: 'gone', path: path.join(tmp(), '없는폴더') }),
+    P({ id: 'rmt', path: 'C:\\dev\\r', remote: { host: 'example-host', user: '', port: 0 } }),
+  ];
+  const { deps, chatHost } = makeDeps({ projects, home });
+  const b = createBridge(deps);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ projectId: 'nope' }] })).error, /^A: 프로젝트를 찾을 수 없습니다/);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ name: '알파', projectId: 'rmt' }] })).error, /^알파: 원격 프로젝트는/);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ projectId: 'gone' }] })).error, /^A: 폴더가 없습니다/);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: 'junk' }] })).error, /^A: 이어하기 세션 id가 UUID 형식이 아닙니다$/);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: UUID2 }] })).error, /^A가 고른 대화를 찾을 수 없습니다$/);
+  assert.match((await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: UUID, fork: false }, { resume: UUID, fork: false }] })).error, /같은 원본 대화를 그대로 이어 쓰려고/);
+  assert.equal(chatHost.calls.open.length, 0, '검증 실패로 세션을 열지 않았다');
+  // 하나라도 fork면 허용한다(같은 맥락을 가진 두 참가자)
+  const ok = await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: UUID, fork: false }, { resume: UUID }] });
+  assert.equal(ok.ok, true);
+  await b.roomClose({ room: ok.room });
+});
+
+test('roomOpen: 참가자마다 자기 폴더의 설정으로 세션을 조립하고 forkSession·sourceTitle이 흐른다', async () => {
+  await getMods();
+  const home = tmp(), projA = tmp(), projG = tmp();
+  writeSession(path.join(home, '.claude'), projA, UUID, '계산서 목록 점검');
+  const projects = [P({ id: 'pa', path: projA }), P({ id: 'pg', path: projG, mode: 'glm' })];
+  const { deps, chatHost } = makeDeps({ projects, home });
+  const b = createBridge(deps);
+  const r = await b.roomOpen({ projectId: 'pa', problem: '같은 문제를 두 폴더에서', participants: [
+    { name: '알파', resume: UUID }, // fork 기본 true
+    { name: '베타', projectId: 'pg' },
+  ] });
+  assert.equal(r.ok, true);
+  const opens = chatHost.calls.open;
+  assert.equal(opens.length, 2);
+  assert.equal(opens[0].cwd, projA, 'a는 방 폴더');
+  assert.equal(opens[0].resume, UUID);
+  assert.equal(opens[0].forkSession, true, 'fork 기본값은 복사본');
+  assert.equal(opens[0].env.GLM_DELEGATE, 'on', 'a는 분담 폴더 환경');
+  assert.equal(opens[1].cwd, projG, 'b는 참가자 폴더');
+  assert.equal(opens[1].resume, undefined, 'b는 새 세션');
+  assert.equal(opens[1].forkSession, undefined);
+  assert.equal(opens[1].env.CLAUDE_CONFIG_DIR, '/h/.claude-glm', 'b는 glm 폴더 환경');
+  assert.equal(opens[1].model, 'glm-5.3');
+  // 스냅숏 새 필드와 서로 다른 폴더 지침
+  const [p0, p1] = r.snapshot.participants;
+  assert.equal(p0.projectId, 'pa');
+  assert.equal(p0.resume, UUID);
+  assert.equal(p0.fork, true);
+  assert.equal(p0.sourceTitle, '계산서 목록 점검');
+  assert.equal(p1.projectId, 'pg');
+  assert.equal(p1.resume, null);
+  assert.match(opens[0].appendSystemPrompt, /상대는 다른 폴더\(/);
+  assert.match(opens[1].appendSystemPrompt, /상대는 다른 폴더\(/);
+  assert.ok(opens[0].appendSystemPrompt.includes('이전 대화의 맥락을 가진 채'), '이어받은 a의 지침');
+  assert.ok(!opens[1].appendSystemPrompt.includes('이전 대화의 맥락을 가진 채'), '새 세션 b에는 맥락 단락 없음');
+  await b.roomClose({ room: r.room });
+  // fork:false면 원본 그대로(forkSession 없음)
+  const r2 = await b.roomOpen({ projectId: 'pa', problem: 'x', participants: [{ resume: UUID, fork: false }, {}] });
+  assert.equal(r2.ok, true);
+  assert.equal(chatHost.calls.open[2].forkSession, undefined, 'fork:false는 원본 세션에 이어 쓴다');
+  assert.equal(chatHost.calls.open[2].resume, UUID);
+  await b.roomClose({ room: r2.room });
+  // 일반 채팅 이어하기(chatOpen)에는 forkSession이 흐르지 않는다(회귀)
+  await b.chatOpen({ projectId: 'pa', resume: UUID });
+  assert.equal(chatHost.calls.open[4].resume, UUID);
+  assert.equal(chatHost.calls.open[4].forkSession, undefined);
+});
+
+test('roomOpen: 참가자 폴더가 GLM만인데 키가 없으면 참가자 이름을 밝힌 오류', async () => {
+  await getMods();
+  const projects = [P({ id: 'pa', path: tmp() }), P({ id: 'pg', path: tmp(), mode: 'glm' })];
+  const b = createBridge(makeDeps({ projects, hasKeyResult: false }).deps);
+  const r = await b.roomOpen({ projectId: 'pa', problem: 'x', participants: [{ name: '알파' }, { name: '베타', projectId: 'pg' }] });
+  assert.match(r.error, /^베타: GLM만 모드는 z\.ai 키가 필요합니다/);
+});
+
+test('roomOpen: sourceTitle은 60자로 자른다(기록에 있는 오래된 대화도 찾는다)', async () => {
+  await getMods();
+  const home = tmp(), proj = tmp();
+  writeSession(path.join(home, '.claude'), proj, UUID, '가'.repeat(200));
+  const b = createBridge(makeDeps({ projects: [P({ path: proj })], home }).deps);
+  const r = await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: UUID }, {}] });
+  assert.equal(r.ok, true);
+  assert.equal(r.snapshot.participants[0].sourceTitle.length, 60, '60자 상한');
+  await b.roomClose({ room: r.room });
+});

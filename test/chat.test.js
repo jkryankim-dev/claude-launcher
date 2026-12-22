@@ -158,12 +158,26 @@ test('chat: open 옵션 생략 — 없는 키는 아예 없음', async () => {
   const { host } = makeHost(sdk);
   await opened(host, 'c1', { cwd: 'C:/w', env: { PATH: 'x' } });
   const { options } = queries[0].params;
-  for (const key of ['model', 'effort', 'resume', 'permissionMode', 'pathToClaudeCodeExecutable', 'extraArgs']) {
+  for (const key of ['model', 'effort', 'resume', 'forkSession', 'permissionMode', 'pathToClaudeCodeExecutable', 'extraArgs']) {
     assert.equal(key in options, false, `${key}는 생략`);
   }
   assert.equal('env' in options, true);
   assert.deepEqual(options.systemPrompt, { type: 'preset', preset: 'claude_code' });
   assert.equal('append' in options.systemPrompt, false);
+});
+
+test('chat: forkSession은 resume과 함께일 때만 SDK 옵션에 들어간다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk);
+  await opened(host, 'c1', { cwd: 'C:/w', env: {}, resume: '11111111-2222-3333-4444-555555555555', forkSession: true });
+  assert.equal(queries[0].params.options.forkSession, true, 'resume+forkSession → 분기');
+
+  await opened(host, 'c2', { cwd: 'C:/w', env: {}, forkSession: true });
+  assert.equal('forkSession' in queries[1].params.options, false, 'resume 없이 forkSession만 오면 무시');
+
+  await opened(host, 'c3', { cwd: 'C:/w', env: {}, resume: '11111111-2222-3333-4444-555555555555' });
+  assert.equal('forkSession' in queries[2].params.options, false, 'forkSession을 안 주면 원본 그대로 이어 쓴다');
+  host.closeAll();
 });
 
 test('chat: 같은 id 중복 open은 거절', async () => {

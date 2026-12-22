@@ -602,3 +602,134 @@ test('open: 참가자 b 열기 실패 시 a의 소유 기록도 지운다', asyn
   assert.equal(r.ok, false);
   assert.equal(h.host.owns('c00000001'), false);
 });
+
+// ── 참가자별 폴더·이어받기(fork) ──
+const UUID_A = '11111111-2222-3333-4444-555555555555';
+const UUID_B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+test('open: 참가자별 projectId·resume·fork가 openParticipant에 그대로 전달(fork 기본값 true)', async () => {
+  const h = makeRoom();
+  await openRoom(h, { participants: [
+    { name: '알파', projectId: 'pa', resume: UUID_A },
+    { name: '베타', projectId: 'pb', resume: UUID_B, fork: false },
+  ] });
+  assert.equal(h.opened[0].projectId, 'pa');
+  assert.equal(h.opened[0].resume, UUID_A);
+  assert.equal(h.opened[0].fork, true, 'fork 기본값');
+  assert.equal(h.opened[1].projectId, 'pb');
+  assert.equal(h.opened[1].resume, UUID_B);
+  assert.equal(h.opened[1].fork, false);
+  // 참가자 projectId가 없으면 방 폴더로 연다
+  const h2 = makeRoom();
+  await openRoom(h2, { participants: [{ name: 'A' }, { projectId: 'p2' }] });
+  assert.equal(h2.opened[0].projectId, 'p1', 'a는 방 폴더');
+  assert.equal(h2.opened[1].projectId, 'p2');
+  assert.equal(h2.opened[0].resume, null);
+  assert.equal(h2.opened[0].fork, true);
+});
+
+test('open: 스냅숏 참가자 새 필드(projectId·resume·fork·sessionId·sourceTitle)', async () => {
+  const h = makeRoom();
+  const { snap } = await openRoom(h, { participants: [
+    { name: '알파', projectId: 'pa', resume: UUID_A, sourceTitle: '계산서 목록 점검' },
+    {},
+  ] });
+  const [p0, p1] = snap.participants;
+  assert.equal(p0.projectId, 'pa');
+  assert.equal(p0.resume, UUID_A);
+  assert.equal(p0.fork, true);
+  assert.equal(p0.sourceTitle, '계산서 목록 점검');
+  assert.equal(p0.sessionId, null, 'init 이벤트 전에는 null');
+  assert.equal(p1.projectId, 'p1', '참가자 폴더가 없으면 방 폴더');
+  assert.equal(p1.resume, null);
+  assert.equal(p1.fork, true);
+  assert.equal(p1.sourceTitle, null);
+});
+
+test('init 이벤트로 참가자의 실제 Claude 세션 id를 기록한다', async () => {
+  const h = makeRoom();
+  const { a, b, id } = await openRoom(h, { participants: [{ resume: UUID_A }, {}] });
+  feed(h, a, { type: 'init', sessionId: 'forked-1', model: 'm', permissionMode: 'default', tools: [] });
+  feed(h, b, { type: 'init', sessionId: 'fresh-1', model: 'm', permissionMode: 'default', tools: [] });
+  const parts = h.host.get(id).participants;
+  assert.equal(parts[0].sessionId, 'forked-1');
+  assert.equal(parts[1].sessionId, 'fresh-1');
+  assert.equal(parts[0].resume, UUID_A, '원본 id는 그대로');
+  assert.equal(h.events.list.filter(e => e.type === 'init').length, 0, 'init은 방 이벤트로 새지 않는다');
+});
+
+test('이어받은 참가자의 첫 메시지 머리줄(문면 그대로), 새 세션 참가자에게는 없다', async () => {
+  const h = makeRoom();
+  const problem = '로그인이 새로고침하면 풀린다';
+  const { a, b } = await openRoom(h, { problem, participants: [{ name: '알파', resume: UUID_A }, { name: '베타' }] });
+  const head = '[대화방 시작] 지금부터 상대 참가자(베타)와 함께 아래 문제를 푼다. 이전 대화의 맥락을 활용한다.\n\n';
+  assert.deepEqual(sentTexts(h), [`${head}[문제]\n${problem}\n\n먼저 발언한다.`], '이어받은 a의 첫 메시지');
+  say(h, a, ['원인은 쿠키 sameSite다.']);
+  assert.deepEqual(sentTexts(h).slice(1), [`[문제]\n${problem}\n\n[알파의 발언]\n원인은 쿠키 sameSite다.`], '새 세션 b에게는 머리줄 없음');
+  say(h, b, ['세션 저장 경로 문제다.']);
+  assert.deepEqual(sentTexts(h).slice(2), ['[베타의 발언]\n세션 저장 경로 문제다.'], '그 뒤 릴레이는 머리줄 없음');
+});
+
+test('b가 이어받은 경우 b 첫 메시지 순서: [대화방 시작] → [문제] → [A의 발언]', async () => {
+  const h = makeRoom();
+  const { a } = await openRoom(h, { participants: [{}, { resume: UUID_B }] });
+  say(h, a, ['첫 발언']);
+  assert.deepEqual(sentTexts(h).slice(1), [
+    `[대화방 시작] 지금부터 상대 참가자(A)와 함께 아래 문제를 푼다. 이전 대화의 맥락을 활용한다.\n\n[문제]\n이 버그를 잡아라\n\n[A의 발언]\n첫 발언`,
+  ]);
+});
+
+test('participantBrief: resumed 단락·다른 폴더 문구(같은 폴더 문장과 교체)', () => {
+  const resumedOther = participantBrief({ key: 'a', name: '알파', otherName: '베타', resumed: true, otherFolder: 'cuboerp\\src' });
+  assert.ok(resumedOther.includes('너는 이전 대화의 맥락을 가진 채 이 대화방에 참가했다'));
+  assert.ok(resumedOther.includes('상대는 다른 폴더(`cuboerp\\src`)에서 일한다'));
+  assert.ok(resumedOther.includes('상대 폴더의 파일을 네가 직접 고치지 말고'));
+  assert.ok(!resumedOther.includes('같은 폴더에서 둘이 번갈아 일하므로'), '다른 폴더면 같은 폴더 문장은 뺀다');
+  const same = participantBrief({ key: 'a', name: '알파', otherName: '베타' });
+  assert.ok(same.includes('같은 폴더에서 둘이 번갈아 일하므로'));
+  assert.ok(!same.includes('이전 대화의 맥락을 가진 채'), '이어받지 않았으면 맥락 단락 없음');
+  assert.ok(!same.includes('상대는 다른 폴더'));
+  const noLabel = participantBrief({ key: 'b', name: '베타', otherName: '알파', otherFolder: '' });
+  assert.ok(noLabel.includes('상대는 다른 폴더(`상대 폴더`)에서 일한다'), '표기가 비었으면 기본 문구');
+});
+
+test('open: 폴더가 다른 참가자의 지침에 상대 폴더 표기가 들어간다', async () => {
+  const h = makeRoom();
+  await openRoom(h, { participants: [
+    { name: '알파', projectId: 'pa', folder: 'cuboerp\\src' },
+    { name: '베타', projectId: 'pb', folder: 'tax\\cancel' },
+  ] });
+  assert.match(h.opened[0].appendSystemPrompt, /상대는 다른 폴더\(`tax\\cancel`\)/);
+  assert.match(h.opened[1].appendSystemPrompt, /상대는 다른 폴더\(`cuboerp\\src`\)/);
+  // 같은 폴더(둘 다 방 폴더)면 지금 문구
+  const h2 = makeRoom();
+  await openRoom(h2, { participants: [{ name: '알파' }, { name: '베타' }] });
+  assert.ok(h2.opened[0].appendSystemPrompt.includes('같은 폴더에서 둘이 번갈아 일하므로'));
+});
+
+test('여는 중 참가자 error/closed가 오면 방 열기가 실패로 끝난다(멈춘 방이 남지 않는다)', async () => {
+  // makeRoom이 반환하기 전에는 h를 못 쓰므로 box를 거쳐 늦게 결합한다
+  const run = kind => {
+    const box = {};
+    box.h = makeRoom({
+      openParticipant: async d => {
+        box.h.chatHost.live.add(d.chatId);
+        box.h.opened.push(d);
+        if (d.key === 'b') box.h.host.onChatEvent({ chat: box.h.opened[0].chatId, ...(kind === 'closed' ? { type: 'closed', reason: 'error' } : { type: 'error', message: 'resume 대상 없음' }) });
+        return { ok: true, model: 'm' };
+      },
+    });
+    return box.h;
+  };
+  for (const [kind, want] of [['error', /resume 대상 없음/], ['closed', /닫혔다/]]) {
+    const h = run(kind);
+    const r = await h.host.open({ projectId: 'p1', problem: '문제' });
+    assert.equal(r.ok, false, `${kind}: 열기 실패`);
+    assert.match(r.error, want);
+    assert.match(r.error, /참가자 A/);
+    assert.deepEqual(h.host.list(), [], `${kind}: 방이 남지 않는다`);
+    assert.equal(h.host.owns(h.opened[0].chatId), false, '소유 기록 정리');
+    assert.deepEqual(h.chatHost.calls.close, [h.opened[0].chatId, h.opened[1].chatId], '이미 연 참가자를 닫는다');
+    assert.equal(h.events.list.length, 0, 'opened 이벤트는 나가지 않는다');
+  }
+});
