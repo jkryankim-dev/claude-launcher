@@ -72,6 +72,7 @@ function makeDeps(over = {}) {
       watchOpts: over.watchOpts,
       roomHost: over.roomHost,
       onRoomEvent: over.onRoomEvent,
+      now: over.now,
     },
     chatHost,
   };
@@ -79,6 +80,11 @@ function makeDeps(over = {}) {
 const P = (over = {}) => ({
   id: 'std1', name: '프로젝트', path: tmp(), mode: 'split', openWith: 'inapp', extraArgs: '',
   main: { model: 'fable', effort: 'high' }, worker: { model: 'glm-5.3', effort: 'max' }, ext: { studio: false }, ...over,
+});
+/** 일상 대화 프로젝트(config.normalize가 만드는 모양 그대로) */
+const EV = (over = {}) => ({
+  id: 'everyday', kind: 'everyday', name: '일상 대화', path: tmp(), mode: 'claude', openWith: 'chat', extraArgs: '',
+  main: { model: 'fable', effort: 'medium' }, worker: { model: 'glm-5.3', effort: 'max' }, ext: { studio: false }, ...over,
 });
 const writeSession = (cfgDir, proj, id, text) => {
   const dir = history.projectDir(cfgDir, proj);
@@ -268,8 +274,8 @@ test('chatOpen: 검증(없는 프로젝트·원격·폴더·키·resume UUID)과
   assert.deepEqual(o.extraArgs, { chrome: null, verbose: null }, 'Claude in Chrome 기본 + 사용자 인자');
   assert.equal(o.claudePath, 'C:/bin/claude.exe');
   assert.equal(o.resume, undefined);
-  assert.equal(o.env.GLM_DELEGATE, 'on');
-  assert.equal(o.env.GLM_MODEL, 'glm-5.3');
+  assert.equal(o.env.GLM_DELEGATE, 'off', '키가 없어 GLM 등급은 Claude 하위 모델로 대체');
+  assert.equal(o.env.GLM_MODEL, undefined);
   assert.ok(!('CLAUDE_CONFIG_DIR' in o.env), '구독 모드는 기본 설정 폴더');
 
   const r2 = await b.chatOpen({ projectId: 'std1', resume: UUID });
@@ -623,5 +629,154 @@ test('roomOpen: sourceTitle은 60자로 자른다(기록에 있는 오래된 대
   const r = await b.roomOpen({ projectId: 'std1', problem: 'x', participants: [{ resume: UUID }, {}] });
   assert.equal(r.ok, true);
   assert.equal(r.snapshot.participants[0].sourceTitle.length, 60, '60자 상한');
+  await b.roomClose({ room: r.room });
+});
+
+// ── 일상 대화 ──
+test('chatOpen(일상 대화): 폴더 자동 생성, 키 없어도 열리고, 전용 프롬프트·settingSources·kind·resume이 흐른다', async () => {
+  await getMods();
+  const dir = path.join(tmp(), '런처 홈 공백', 'everyday'); // 아직 없는 폴더(공백·한글 경로)
+  const projects = [P({ path: tmp() }), EV({ path: dir })];
+  const { deps, chatHost } = makeDeps({ projects, hasKeyResult: false });
+  const b = createBridge(deps);
+  const r = await b.chatOpen({ projectId: 'everyday' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(fs.statSync(dir).isDirectory(), '작업 폴더를 만들었다');
+  const o = chatHost.calls.open[0];
+  assert.equal(o.cwd, dir);
+  assert.equal(o.kind, 'everyday');
+  assert.ok(o.systemPrompt.startsWith('너는 Claude다.'), '전용 시스템 프롬프트');
+  assert.ok(o.systemPrompt.includes(dir), '프롬프트에 작업 폴더');
+  assert.match(o.systemPrompt, /오늘 날짜는 \d{4}-\d{2}-\d{2} 이다\./);
+  assert.deepEqual(o.settingSources, []);
+  assert.equal(o.appendSystemPrompt, undefined, '배정표 없음');
+  assert.equal(o.extraArgs, undefined, '--chrome 기본 없음');
+  assert.equal(o.env.GLM_DELEGATE, 'off');
+  assert.equal(o.env.GLM_MODEL, undefined);
+  assert.equal(o.env.GLM_TIERS, undefined);
+  assert.equal(o.env.STUDIO_ORG, undefined);
+  assert.equal(o.env.ANTHROPIC_AUTH_TOKEN, undefined, 'z.ai 키는 안 쓴다');
+  // resume(지난 대화 이어 하기)도 같은 인자로 동작한다
+  const r2 = await b.chatOpen({ projectId: 'everyday', resume: UUID });
+  assert.equal(r2.ok, true);
+  assert.equal(chatHost.calls.open[1].resume, UUID);
+  assert.equal(chatHost.calls.open[1].kind, 'everyday');
+  // 폴더가 이미 있어도 그대로 연다
+  assert.equal((await b.chatOpen({ projectId: 'everyday' })).ok, true);
+});
+
+test('chatOpen(일상 대화): 폴더를 만들 수 없으면 기존 "폴더가 없습니다" 형식의 오류', async () => {
+  await getMods();
+  const file = path.join(tmp(), '그냥파일.txt');
+  fs.writeFileSync(file, 'x');
+  const projects = [EV({ path: path.join(file, 'everyday') })]; // 폴더 아래에 폴더를 못 만드는 경로
+  const b = createBridge(makeDeps({ projects }).deps);
+  const r = await b.chatOpen({ projectId: 'everyday' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /폴더가 없습니다/);
+});
+
+test('일상 대화: 위임 기록·조직도 조회는 빈 결과, 감시도 조용히 성공', async () => {
+  await getMods();
+  const projects = [EV()];
+  const b = createBridge(makeDeps({ projects }).deps);
+  assert.deepEqual(await b.runsList('everyday'), { ok: true, runs: [] });
+  assert.deepEqual(await b.runsRead('everyday', '20260102-010000-01ab'), { ok: true, run: null });
+  assert.deepEqual(await b.runsWatch('everyday'), { ok: true });
+  assert.deepEqual(await b.studioOrg('everyday'), { ok: true, enabled: false, org: null, warnings: [] });
+});
+
+test('chatOpen(일상 대화): 오늘 날짜는 주입한 시계에서 만든다', async () => {
+  await getMods();
+  const projects = [EV()];
+  const { deps, chatHost } = makeDeps({ projects, now: () => Date.UTC(2020, 0, 2, 12, 0, 0) });
+  const b = createBridge(deps);
+  assert.equal((await b.chatOpen({ projectId: 'everyday' })).ok, true);
+  assert.match(chatHost.calls.open[0].systemPrompt, /오늘 날짜는 2020-01-0[23] 이다\./, '시간대에 따라 2일 또는 3일');
+});
+
+test('일상 대화: 대화방 참가자로 골라도 깨지지 않고 참가자 세션도 전용 프롬프트로 연다', async () => {
+  await getMods();
+  const proj = tmp();
+  const projects = [P({ id: 'pa', path: proj }), EV()];
+  const { deps, chatHost } = makeDeps({ projects });
+  const b = createBridge(deps);
+  const r = await b.roomOpen({ projectId: 'pa', problem: '초안을 다듬어라', participants: [{ name: '비서', projectId: 'everyday' }, {}] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const opens = chatHost.calls.open;
+  assert.equal(opens.length, 2);
+  assert.equal(opens[0].kind, 'everyday');
+  assert.match(opens[0].systemPrompt, /개인 비서로 일한다/);
+  assert.deepEqual(opens[0].settingSources, []);
+  assert.equal(opens[0].env.GLM_DELEGATE, 'off');
+  assert.equal(opens[1].kind, undefined, '일반 참가자는 kind 없음');
+  assert.equal(opens[1].systemPrompt, undefined);
+  assert.equal(opens[1].settingSources, undefined);
+  await b.roomClose({ room: r.room });
+});
+
+// ── z.ai 키가 없을 때: 채팅·대화방도 대체된 배정표로 ──
+test('chatOpen(분담, 키 없음): GLM env·배정표 glm 언급 없음, 키가 있으면 지금(변경 전)과 같다', async () => {
+  await getMods();
+  const tiers = {
+    t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  };
+  const proj = tmp();
+  const { deps, chatHost } = makeDeps({ projects: [P({ id: 'nk1', path: proj, tiers })], hasKeyResult: false });
+  const b = createBridge(deps);
+  assert.equal((await b.chatOpen({ projectId: 'nk1' })).ok, true);
+  const o = chatHost.calls.open[0];
+  assert.equal(o.env.GLM_DELEGATE, 'off');
+  for (const k of ['GLM_MODEL', 'GLM_EFFORT', 'GLM_KEY_FILE', 'GLM_BASE_URL', 'GLM_FAST_MODEL']) assert.equal(o.env[k], undefined, k);
+  assert.deepEqual(JSON.parse(o.env.GLM_TIERS), { 1: { claude: 'haiku' }, 2: { claude: 'sonnet' }, 3: { claude: 'sonnet' }, 4: { claude: 'opus' } });
+  assert.ok(o.appendSystemPrompt.startsWith('## 작업 배정표'), '표 자체는 남는다');
+  assert.ok(!/glm/i.test(o.appendSystemPrompt), '문안에 glm 없음');
+  // 키가 있으면 이번 변경 전과 같다
+  const { deps: d2, chatHost: ch2 } = makeDeps({ projects: [P({ id: 'wk1', path: proj, tiers })] });
+  const b2 = createBridge(d2);
+  assert.equal((await b2.chatOpen({ projectId: 'wk1' })).ok, true);
+  const o2 = ch2.calls.open[0];
+  assert.equal(o2.env.GLM_DELEGATE, 'on');
+  assert.equal(o2.env.GLM_MODEL, 'glm-5.3');
+  assert.match(o2.appendSystemPrompt, /glm-5\.3 · max/);
+});
+
+test('chatOpen(분담, 키 없음): ext.studio면 ensureStudio에 대체된 배정표를 넘긴다', async () => {
+  await getMods();
+  const mods = await getMods();
+  const proj = tmp();
+  const seen = [];
+  const getStudio = async () => ({
+    ensureStudio: (dir, opts) => { seen.push([dir, opts]); return { seeded: false, warnings: [] }; },
+    validateOrg: mods.studio.validateOrg,
+  });
+  const tiers = {
+    t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  };
+  const projects = [P({ id: 'st1', path: proj, tiers, ext: { studio: true } })];
+  const b = createBridge(makeDeps({ projects, getStudio, hasKeyResult: false }).deps);
+  assert.equal((await b.chatOpen({ projectId: 'st1' })).ok, true);
+  assert.deepEqual(seen, [[proj, {
+    tiers: { t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' } },
+    mainModel: 'fable',
+  }]], 'GLM 등급이 품질 프리셋 값으로 바뀌어 간다');
+});
+
+test('roomOpen(분담, 키 없음): 참가자 세션도 같은 경로로 대체된 환경으로 연다', async () => {
+  await getMods();
+  const projects = [P({ id: 'pa', path: tmp() })];
+  const { deps, chatHost } = makeDeps({ projects, hasKeyResult: false });
+  const b = createBridge(deps);
+  const r = await b.roomOpen({ projectId: 'pa', problem: 'x', participants: [{ name: '알파' }, {}] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const opens = chatHost.calls.open;
+  assert.equal(opens.length, 2);
+  for (const o of opens) {
+    assert.equal(o.env.GLM_DELEGATE, 'off');
+    assert.equal(o.env.GLM_MODEL, undefined);
+    assert.ok(!/glm/i.test(o.appendSystemPrompt));
+  }
   await b.roomClose({ room: r.room });
 });

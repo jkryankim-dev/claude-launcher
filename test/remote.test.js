@@ -393,7 +393,7 @@ test('prepareOpen: payload 구성 — keyFile·glmConfigDir 제거·파일·chec
   assert.ok(p.files.some(x => x.root === 'claude' && x.rel.startsWith('skills/glm-delegate/')));
 });
 
-test('prepareOpen: mode claude면 key null(보내지 않음), split에 키 없으면 no-key', async () => {
+test('prepareOpen: mode claude면 key null(보내지 않음), glm 모드는 키 없으면 no-key', async () => {
   const f = fakeSpawn(r => { r.child.stdout.emit('data', Buffer.from(okLine())); r.child.emit('close', 0); });
   await remote.prepareOpen({ ...RPROJ, mode: 'claude' }, { res: resFixture(null), key: KEY, ssh: 'ssh', spawn: f.spawn });
   assert.equal(payloadOf(f.calls[0]).key, null);
@@ -401,9 +401,29 @@ test('prepareOpen: mode claude면 key null(보내지 않음), split에 키 없�
   await remote.prepareOpen({ ...RPROJ, mode: 'claude' }, { res: resFixture(null), ssh: 'ssh', spawn: f2.spawn });
   assert.equal(payloadOf(f2.calls[0]).key, null, 'claude 모드는 키 없어도 실행');
   const none = fakeSpawn(null);
-  await rejectsCode(() => remote.prepareOpen(RPROJ, { res: resFixture(null), ssh: 'ssh', spawn: none.spawn }), 'no-key');
+  await rejectsCode(() => remote.prepareOpen({ ...RPROJ, mode: 'glm' }, { res: resFixture(null), ssh: 'ssh', spawn: none.spawn }), 'no-key');
   assert.equal(none.calls.length, 0, '실행 전에 거부');
-  await rejectsCode(() => remote.prepareOpen(RPROJ, { res: resFixture(null), key: '', ssh: 'ssh', spawn: none.spawn }), 'no-key');
+  await rejectsCode(() => remote.prepareOpen({ ...RPROJ, mode: 'glm' }, { res: resFixture(null), key: '', ssh: 'ssh', spawn: none.spawn }), 'no-key');
+});
+
+test('prepareOpen: 분담인데 키가 없으면 막지 않고 대체된 배정표·키 없는 세션으로 연다(스킬·CLAUDE.md도 안 심는다)', async () => {
+  const f = fakeSpawn(r => { r.child.stdout.emit('data', Buffer.from(okLine())); r.child.emit('close', 0); });
+  const r = await remote.prepareOpen(RPROJ, { res: resFixture('## 영역'), ssh: 'ssh', spawn: f.spawn }); // 키 생략
+  assert.equal(r.ok, true);
+  const p = payloadOf(f.calls[0]);
+  assert.equal(p.key, null, '키 전달은 건너뛴다');
+  assert.deepEqual(p.session.tiers, {
+    t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  }, 'GLM 등급이 품질 프리셋 값으로 대체되어 간다');
+  assert.ok(p.files.some(x => x.root === 'launcher'), '런처 런타임은 여전히 보낸다');
+  assert.ok(!p.files.some(x => x.root === 'claude'), '위임 스킬 파일은 보내지 않는다');
+  assert.equal(p.claudeMd, null, 'CLAUDE.md 구간도 심지 않는다');
+  // 원격 세션 JSON에도 대체된 배정표가 기록된다(remote-apply 통과 후)
+  const base = tmp(), lh = path.join(base, 'lh'), home = path.join(base, 'home');
+  const ar = agent.apply({ session: p.session }, { env: withEnv(lh, home), home });
+  assert.equal(ar.ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(ar.sessionFile, 'utf8')).tiers, p.session.tiers);
 });
 
 test('prepareOpen: 원격 상태 검증 — no-path·no-claude·old-node', async () => {

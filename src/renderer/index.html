@@ -25,14 +25,15 @@
 <div id="banner" class="banner" hidden></div>
 <div id="view-projects" class="view">
   <section class="toolbar">
+    <button id="btn-everyday" class="btn primary">일상 대화</button>
     <button id="btn-add" class="btn">폴더 추가</button>
     <button id="btn-add-remote" class="btn">원격 폴더 추가</button>
     <button id="btn-split" class="btn">선택한 폴더를 분할 창으로 열기 (Windows Terminal)</button>
     <span id="sel-count" class="muted"></span>
     <span class="grow"></span>
-    <span class="legend"><i class="dot split"></i>분담<i class="dot claude"></i>Claude만<i class="dot glm"></i>GLM만</span>
+    <span class="legend"><i class="dot split"></i>분담<i class="dot claude"></i>Claude만<span class="glm-note"><i class="dot glm"></i>GLM만</span></span>
   </section>
-  <div class="list-head" aria-hidden="true"><span></span><span>프로젝트</span><span>메인 (Claude 구독)</span><span>작업 배정 (등급별 모델 · GLM은 z.ai)</span><span>열기</span><span></span></div>
+  <div class="list-head" aria-hidden="true"><span></span><span>프로젝트</span><span>메인 (Claude 구독)</span><span>작업 배정 (등급별 모델<span class="glm-note"> · GLM은 z.ai</span>)</span><span>열기</span><span></span></div>
   <main id="list" class="list"></main>
   <footer id="foot" class="foot"></footer>
 </div>
@@ -63,6 +64,7 @@
 <script src="lib/md.js"></script>
 <script src="lib/fmt.js"></script>
 <script src="lib/tiers.js"></script>
+<script src="lib/glmui.js"></script>
 <script src="lib/wstabs.js"></script>
 <script src="lib/planner-view.js"></script>
 <script src="lib/roomview.js"></script>

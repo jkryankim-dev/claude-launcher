@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildSession, buildChatSession, chatExtraArgs, chromeDefault, runStudioEnsure, splitArgs, renderTierBrief, resolveTiers, claudeAlias, shellQuoteArg } from '../runtime/start-session.mjs';
+import { buildSession, buildChatSession, chatExtraArgs, chromeDefault, runStudioEnsure, splitArgs, renderTierBrief, resolveTiers, claudeAlias, shellQuoteArg, withoutGlmTiers } from '../runtime/start-session.mjs';
 
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../runtime/start-session.mjs');
 const base = {
@@ -418,7 +418,9 @@ test('buildChatSession: appendSystemPrompt = 배정표, 사용자 append는 합�
 test('시작기 --dry-run(분담): 배정표 인자와 GLM_TIERS가 보이고 키는 없다', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-tiers-'));
   fs.mkdirSync(path.join(home, 'sessions'));
-  fs.writeFileSync(path.join(home, 'sessions', 'p9.json'), JSON.stringify({ ...base, id: 'p9', mode: 'split', path: home, tiers: TIERS_DEFAULT }));
+  const keyFile = path.join(home, 'zai-key.txt');
+  fs.writeFileSync(keyFile, 'plain:zk-local'); // 실행 시점에 키가 있는 것으로 보이게
+  fs.writeFileSync(path.join(home, 'sessions', 'p9.json'), JSON.stringify({ ...base, id: 'p9', mode: 'split', path: home, tiers: TIERS_DEFAULT, keyFile }));
   const r = spawnSync(process.execPath, [SCRIPT, '--project', 'p9', '--home', home, '--dry-run'], { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{\n')));
@@ -440,4 +442,115 @@ test('shellQuoteArg: .cmd 셸 경로 — 줄바꿈·따옴표·%는 한 줄로 �
   assert.ok(q.includes('& | < > ^ !'));
   const big = shellQuoteArg(renderTierBrief(withTiers(TIERS_DEFAULT)));
   assert.ok(!/[\r\n%]/.test(big) && !big.slice(1, -1).includes('"'), '실제 배정표도 안전하게 접힌다');
+});
+
+// ── z.ai 키가 없을 때: 등급 대체(hasKey) ──
+test('withoutGlmTiers: GLM이 배정된 등급만 품질 프리셋 값으로 바꾼다(입력 불변·쓰레기 입력 무해)', () => {
+  const src = { ...TIERS_DEFAULT, t2: { model: 'sonnet', effort: '' } }; // t1만 GLM
+  const r = withoutGlmTiers(src);
+  assert.deepEqual(r.replaced, ['t1']);
+  assert.deepEqual(r.tiers.t1, { model: 'haiku', effort: '' });
+  assert.deepEqual(r.tiers.t2, { model: 'sonnet', effort: '' }, 'GLM이 아닌 등급은 그대로');
+  assert.deepEqual(r.tiers.t3, TIERS_DEFAULT.t3);
+  assert.deepEqual(src.t1, { model: 'glm-5.3-flash', effort: 'low' }, '입력은 바꾸지 않는다');
+  assert.deepEqual(withoutGlmTiers(TIERS_DEFAULT).replaced, ['t1', 't2']);
+  assert.deepEqual(withoutGlmTiers({ t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' } }).replaced, [], '모두 Claude면 대체 없음');
+  assert.deepEqual(withoutGlmTiers(null).tiers, {});
+  assert.deepEqual(withoutGlmTiers('x'), { tiers: {}, replaced: [] });
+  assert.deepEqual(withoutGlmTiers({ t1: 5, t2: { model: 'zzz-unknown', effort: '' } }), { tiers: { t2: { model: 'zzz-unknown', effort: '' } }, replaced: [] }, '모르는 모델 id는 그대로, 객체 아닌 등급은 뺀다');
+});
+
+test('buildSession(분담, 키 없음): GLM env 없음·GLM_DELEGATE off·배정표에 glm 문자열 없음·경고 1줄', () => {
+  const b = buildSession(withTiers(TIERS_DEFAULT), { env, hasKey: false });
+  assert.equal(b.env.GLM_DELEGATE, 'off');
+  for (const k of ['GLM_MODEL', 'GLM_EFFORT', 'GLM_KEY_FILE', 'GLM_BASE_URL', 'GLM_FAST_MODEL']) assert.equal(b.env[k], undefined, k);
+  assert.deepEqual(JSON.parse(b.env.GLM_TIERS), { 1: { claude: 'haiku' }, 2: { claude: 'sonnet' }, 3: { claude: 'sonnet' }, 4: { claude: 'opus' } }, 'GLM_TIERS는 대체된(Claude만 있는) 값');
+  assert.ok(!/glm/i.test(b.brief), '배정표 문안에 glm 없음(대소문자 무시)');
+  assert.ok(!/glm/i.test(b.args.join(' ')), '인자 전체에 glm 없음');
+  assert.ok(!/glm/i.test(b.lines.join(' ')), '안내 문구에 glm 없음');
+  assert.deepEqual(b.warnings, ['z.ai 키가 없어 1·2등급을 Claude 하위 모델로 돌립니다.']);
+  assert.match(rowOf(b.brief, 1), /\| haiku \| Agent 도구 `model: haiku` \|/);
+  assert.match(rowOf(b.brief, 2), /\| sonnet \| Agent 도구 `model: sonnet` \|/);
+  assert.ok(b.brief.includes('Agent 도구로 맡길 때는'), 'Agent 지침은 살아 있다');
+  assert.ok(!b.brief.includes('GLM 작업자는 최대 5개'), 'GLM 한도 문구는 없다');
+});
+
+test('buildSession(분담, 키 없음): 일부만 GLM이면 그 등급만 대체, 전부 Claude면 키 있음과 결과가 같다', () => {
+  const t1only = buildSession(withTiers({ ...TIERS_DEFAULT, t2: { model: 'sonnet', effort: '' } }), { env, hasKey: false });
+  assert.deepEqual(t1only.warnings, ['z.ai 키가 없어 1등급을 Claude 하위 모델로 돌립니다.']);
+  assert.equal(t1only.env.GLM_DELEGATE, 'off');
+  assert.equal(t1only.env.GLM_MODEL, undefined);
+  const allClaude = { t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' } };
+  const noKey = buildSession(withTiers(allClaude), { env, hasKey: false });
+  const withKey = buildSession(withTiers(allClaude), { env });
+  assert.deepEqual(noKey, withKey, '대체할 것이 없으면 키 있음과 완전히 같다');
+  assert.deepEqual(noKey.warnings, [], '경고도 없다');
+});
+
+test('buildSession: hasKey를 주지 않은 옛 호출은 키 있는 것으로 본다(기존 테스트·옛 세션 호환)', () => {
+  assert.equal(buildSession(withTiers(TIERS_DEFAULT), { env }).env.GLM_DELEGATE, 'on');
+  assert.equal(buildSession(withTiers(TIERS_DEFAULT), { env, hasKey: undefined }).env.GLM_DELEGATE, 'on');
+  assert.equal(buildSession(withTiers(TIERS_DEFAULT), { env, hasKey: true }).env.GLM_DELEGATE, 'on');
+});
+
+test('buildSession(키 없음): glm 모드 오류 유지, claude 모드는 변화 없음, 옛 세션(tiers 없음)도 대체', () => {
+  assert.match(buildSession({ ...base, mode: 'glm' }, { env, hasKey: false }).error, /z\.ai 키/);
+  const cl = buildSession({ ...base, mode: 'claude' }, { env, hasKey: false });
+  assert.equal(cl.env.GLM_DELEGATE, 'off');
+  assert.deepEqual(cl.warnings, []);
+  const legacy = buildSession({ ...base, mode: 'split', worker: { model: 'glm-5.3[1m]', effort: 'high' } }, { env, hasKey: false });
+  assert.equal(legacy.env.GLM_DELEGATE, 'off');
+  assert.equal(legacy.env.GLM_MODEL, undefined);
+  assert.deepEqual(legacy.warnings, ['z.ai 키가 없어 1·2등급을 Claude 하위 모델로 돌립니다.']);
+});
+
+test('buildChatSession(분담, 키 없음): hasKey가 buildSession으로 흘러 환경·배정표가 같이 대체된다, 일상 대화는 무관', () => {
+  const b = buildChatSession(withTiers(TIERS_DEFAULT), { env, hasKey: false });
+  assert.equal(b.env.GLM_DELEGATE, 'off');
+  assert.equal(b.env.GLM_MODEL, undefined);
+  assert.ok(b.appendSystemPrompt.startsWith('## 작업 배정표'));
+  assert.ok(!/glm/i.test(b.appendSystemPrompt));
+  assert.deepEqual(b.warnings, ['z.ai 키가 없어 1·2등급을 Claude 하위 모델로 돌립니다.']);
+  assert.equal(buildChatSession(withTiers(TIERS_DEFAULT), { env }).env.GLM_DELEGATE, 'on', '안 주면 키 있음');
+  const ev = buildChatSession({ ...base, kind: 'everyday' }, { env, hasKey: false }, { today: '2026-12-29' });
+  assert.equal(ev.env.GLM_DELEGATE, 'off');
+  assert.equal(ev.env.GLM_MODEL, undefined);
+  assert.match(ev.systemPrompt, /개인 비서로 일한다/);
+});
+
+test('runStudioEnsure: tiers를 넘기면 세션 배정표 대신 그 값으로 역할을 푼다(키 없는 세션의 조직도)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-tier-'));
+  const tool = path.join(dir, 'fake-studio.mjs');
+  fs.writeFileSync(tool, 'export async function ensureStudio(p, opts) { globalThis.__seenTiers = { p, opts }; return { seeded: false, warnings: [] }; }\n');
+  const sub = withoutGlmTiers(TIERS_DEFAULT).tiers;
+  await runStudioEnsure({ ...base, mode: 'split', path: dir, ext: { studio: true }, tiers: TIERS_DEFAULT }, { tool, tiers: sub });
+  assert.deepEqual(globalThis.__seenTiers.opts, { tiers: sub, mainModel: 'fable' });
+  await runStudioEnsure({ ...base, mode: 'split', path: dir, ext: { studio: true }, tiers: TIERS_DEFAULT }, { tool });
+  assert.deepEqual(globalThis.__seenTiers.opts, { tiers: TIERS_DEFAULT, mainModel: 'fable' }, '안 넘기면 세션 배정표');
+  delete globalThis.__seenTiers;
+});
+
+test('시작기 --dry-run(분담, 키 없음): 키 파일이 없으면 대체된 배정표로 조립되고 경고가 보인다', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-nokey-'));
+  fs.mkdirSync(path.join(home, 'sessions'));
+  fs.writeFileSync(path.join(home, 'sessions', 'p8.json'), JSON.stringify({ ...base, id: 'p8', mode: 'split', path: home, tiers: TIERS_DEFAULT, keyFile: path.join(home, '없는-키.dpapi') }));
+  const r = spawnSync(process.execPath, [SCRIPT, '--project', 'p8', '--home', home, '--dry-run'], { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{\n')));
+  assert.equal(j.env.GLM_DELEGATE, 'off');
+  assert.equal(j.env.GLM_MODEL, undefined);
+  assert.ok(j.args.some(a => a.startsWith('## 작업 배정표')));
+  assert.match(r.stdout, /1 단순 haiku {2}2 일반 sonnet {2}3 판단 sonnet {2}4 심층 opus/);
+  assert.match(r.stdout, /z\.ai 키가 없어 1·2등급을 Claude 하위 모델로 돌립니다/);
+});
+
+test('시작기 --dry-run: 세션 파일에 실린 hasKey 불리언이 키 파일 존재보다 이긴다', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-haskey-'));
+  fs.mkdirSync(path.join(home, 'sessions'));
+  fs.writeFileSync(path.join(home, 'sessions', 'p7.json'), JSON.stringify({ ...base, id: 'p7', mode: 'split', path: home, tiers: TIERS_DEFAULT, keyFile: path.join(home, '없는-키.dpapi'), hasKey: true }));
+  const r = spawnSync(process.execPath, [SCRIPT, '--project', 'p7', '--home', home, '--dry-run'], { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot || '' } });
+  assert.equal(r.status, 0, r.stderr);
+  const j = JSON.parse(r.stdout.slice(r.stdout.indexOf('{\n')));
+  assert.equal(j.env.GLM_DELEGATE, 'on', 'hasKey:true면 키 파일이 없어도 GLM 유지');
+  assert.equal(j.env.GLM_MODEL, 'glm-5.3');
 });

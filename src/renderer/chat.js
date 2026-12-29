@@ -1,5 +1,5 @@
 'use strict';
-/* global api, MD, FMT, WSTAB */
+/* global api, MD, FMT, WSTAB, GLMUI */
 // 런처 안 채팅: 탭 하나가 대화 세션 하나. 실제 세션은 메인 프로세스의 채팅 호스트(SDK)가 돌리고
 // 이벤트(api.onChatEvent)를 받아 그린다. 탭 줄·사이드바는 workspace.js가 담당한다.
 window.ChatUI = (() => {
@@ -16,6 +16,9 @@ window.ChatUI = (() => {
   const FOLD_KEEP = 400; // 이 개수를 넘게 되면 오래된 것부터 접는다
   const FOLD_AT = 500;
   const OUTCOME = { allow: '허용함', always: '항상 허용함', deny: '거부함', answered: '답변함', timeout: '시간 초과', cancelled: '취소됨' };
+  // 일상 대화(코딩이 아닌 개인 비서) 채팅: 위임 현황·터미널 이어가기를 숨기고 빈 화면 안내를 따로 쓴다
+  const isEv = p => !!(p && (p.kind === 'everyday' || p.id === 'everyday'));
+  const EV_EXAMPLES = ['이 글 좀 다듬어 줘', '다음 주 제주 2박 3일 일정 짜 줘', '이 문서 요약해 줘'];
 
   const chats = new Map(); // chatId → 세션
   let deps = null;
@@ -70,7 +73,7 @@ window.ChatUI = (() => {
 </div>`;
     const c = {
       id: chatId, projectId: project.id, project, title: title || '',
-      el: root,
+      el: root, everyday: isEv(project), evEmpty: null,
       headDot: $('.chat-head > .dot', root), headFolder: $('.ch-folder', root), headPath: $('.ch-path', root),
       headMode: $('.ch-mode', root), headModel: $('.ch-model', root), headSid: $('.ch-sid', root), headRemote: $('.ch-remote', root),
       list: $('.chat-list', root), ta: $('.chat-ta', root), sendBtn: $('.chat-send', root), stopBtn: $('.chat-stop', root),
@@ -84,10 +87,31 @@ window.ChatUI = (() => {
       ac: { open: false, items: [], idx: -1 },
       lastEsc: 0, folded: [], foldedOpen: false, agentTypes: null,
     };
+    if (c.everyday) { // 일상 대화 채팅: 위임 현황·터미널로 이어가기는 쓰지 않는다
+      $('.chat-runs', root).hidden = true;
+      $('.chat-toterm', root).hidden = true;
+      addEvEmpty(c);
+    }
     wire(c);
     chats.set(chatId, c);
     renderHead(c);
     return c;
+  }
+
+  /** 빈 일상 대화의 안내: 제목과 예시 3개. 예시를 누르면 입력 칸에 채워진다(보내지는 않는다) */
+  function addEvEmpty(c) {
+    const d = el('div', 'ev-empty');
+    d.innerHTML = `<p class="empty-title">무엇을 도와드릴까요?</p>
+<div class="ev-examples">${EV_EXAMPLES.map(x => `<button type="button" class="btn ghost sm ev-ex">${esc(x)}</button>`).join('')}</div>`;
+    for (const b of $$('.ev-ex', d)) {
+      b.addEventListener('click', () => {
+        c.ta.value = b.textContent || '';
+        autosize(c);
+        c.ta.focus();
+      });
+    }
+    c.list.appendChild(d);
+    c.evEmpty = d;
   }
 
   // ── 채팅 헤더: 폴더·경로·모드·모델·effort·세션 id. init 이벤트의 실제 값(cwd·model)을 우선한다
@@ -96,6 +120,7 @@ window.ChatUI = (() => {
     const head = c.headDot ? c.headDot.parentElement : null;
     if (!head) return;
     const mode = p.mode || 'split';
+    const ev = c.everyday || isEv(p);
     const folder = c.deleted ? '(삭제된 폴더)' : (p.name || '');
     const projPath = p.remote ? (p.remoteLabel || p.path || '') : (p.path || '');
     const path = c.cwd || projPath;
@@ -105,10 +130,10 @@ window.ChatUI = (() => {
     head.className = `chat-head ${mode}`;
     c.headDot.className = `dot ${mode}`;
     c.headFolder.textContent = folder;
-    c.headFolder.title = WSTAB.tabTooltip({ folder, title: c.title, path, mode, model, effort, remote: !!p.remote });
+    c.headFolder.title = WSTAB.tabTooltip({ folder, title: c.title, path, mode, model, effort, remote: !!p.remote, everyday: ev });
     c.headPath.textContent = path;
     c.headPath.title = path;
-    c.headMode.textContent = WSTAB.modeLabel(mode);
+    c.headMode.textContent = WSTAB.headModeLabel(mode, ev); // 일상 대화는 모드 표시도 '일상 대화'
     c.headModel.textContent = [model ? (window.FMT ? FMT.shortModel(model) : model) : '', effort].filter(Boolean).join(' · ');
     c.headSid.textContent = String(c.sessionId || '').slice(0, 8);
     c.headSid.hidden = !c.sessionId;
@@ -120,6 +145,7 @@ window.ChatUI = (() => {
   const nearBottom = c => c.list.scrollHeight - c.list.scrollTop - c.list.clientHeight < 60;
   const scrollEnd = c => { c.list.scrollTop = c.list.scrollHeight; c.jumpBtn.hidden = true; };
   function append(c, node) {
+    if (c.evEmpty && node !== c.evEmpty) { c.evEmpty.remove(); c.evEmpty = null; } // 첫 내용이 오면 빈 화면 안내를 치운다
     const stick = nearBottom(c);
     c.list.appendChild(node);
     fold(c);
@@ -507,8 +533,10 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     const kind = c.project.mode === 'glm' ? 'glm' : 'claude';
     const list = deps.models(kind) || [];
     const cur = c.model || '';
-    let html = list.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}>${esc(m.label || m.id)}</option>`).join('');
-    if (cur && !list.some(m => m.id === cur)) html = `<option value="${esc(cur)}" selected>${esc(cur)} (현재)</option>${html}`;
+    const keySaved = deps.keySaved ? deps.keySaved() : true;
+    // z.ai 키가 없으면 GLM 모델은 선택하지 못하게 잠근다(현재 값은 그대로 보여 준다)
+    let html = list.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}${GLMUI.optionLocked(keySaved, m.id) ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('');
+    if (cur && !list.some(m => m.id === cur)) html = `<option value="${esc(cur)}" selected${GLMUI.optionLocked(keySaved, cur) ? ' disabled' : ''}>${esc(cur)} (현재)</option>${html}`;
     c.modelSel.innerHTML = html || `<option value="${esc(cur)}">${esc(cur || '모델')}</option>`;
   }
   function setBusy(c, busy, text) {
@@ -533,8 +561,15 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   function onError(c, ev) {
     const box = el('div', 'card errc');
     if (ev.auth) {
-      box.innerHTML = `<div class="card-title">로그인이 필요합니다</div><p class="muted">터미널에서 <code>claude</code>를 실행해 로그인한 뒤 다시 시도하세요.</p><div class="card-actions"><button type="button" class="btn sm" data-a="term">터미널 열기</button><button type="button" class="btn sm ghost" data-a="dismiss">닫기</button></div>`;
-      $('[data-a="term"]', box).addEventListener('click', () => deps.openTerm(c.project, null));
+      // 일상 대화에서는 터미널 대신 로그인용 창을 연다(prereq:login)
+      const evChat = c.everyday || isEv(c.project);
+      box.innerHTML = `<div class="card-title">로그인이 필요합니다</div><p class="muted">${evChat
+        ? '로그인 창을 열어 본인 Claude 계정으로 로그인한 뒤 다시 시도하세요.'
+        : '터미널에서 <code>claude</code>를 실행해 로그인한 뒤 다시 시도하세요.'}</p><div class="card-actions"><button type="button" class="btn sm" data-a="term">${evChat ? '로그인 창 열기' : '터미널 열기'}</button><button type="button" class="btn sm ghost" data-a="dismiss">닫기</button></div>`;
+      $('[data-a="term"]', box).addEventListener('click', () => {
+        if (evChat && deps.openLogin) deps.openLogin();
+        else deps.openTerm(c.project, null);
+      });
       $('[data-a="dismiss"]', box).addEventListener('click', () => box.remove());
     } else {
       const pre = el('pre', 'errpre');

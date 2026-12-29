@@ -7,7 +7,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   /** 프로젝트 모드 표기(app.js의 MODE_SHORT와 같은 글자). 모르는 값은 그대로 보여 준다 */
   const MODE_LABEL = { split: '분담', claude: 'Claude만', glm: 'GLM만' };
+  const EVERYDAY_LABEL = '일상 대화';
   const modeLabel = mode => MODE_LABEL[mode] || String(mode || '');
+  /** 채팅 머리의 모드 표기: 일상 대화 프로젝트면 모드 대신 '일상 대화' */
+  const headModeLabel = (mode, everyday) => (everyday ? EVERYDAY_LABEL : modeLabel(mode));
 
   const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
@@ -18,7 +21,8 @@
     return f ? (t ? `[${f}] ${t}` : `[${f}]`) : t;
   }
 
-  /** 탭 툴팁(여러 줄): 1줄 "폴더 — 제목", 2줄 경로, 3줄 모드·원격·모델·effort. 있는 값만 */
+  /** 탭 툴팁(여러 줄): 1줄 "폴더 — 제목", 2줄 경로, 3줄 모드·원격·모델·effort. 있는 값만.
+   *  일상 대화(everyday) 탭은 폴더 경로 줄을 빼고 모드 대신 '일상 대화'를 찍는다. */
   function tabTooltip(d) {
     const x = d && typeof d === 'object' ? d : {};
     const folder = String(x.folder ?? '').trim();
@@ -26,10 +30,13 @@
     const out = [];
     if (folder && title) out.push(`${folder} — ${title}`);
     else if (folder || title) out.push(folder || title);
-    if (x.path) out.push(String(x.path));
+    if (x.path && !x.everyday) out.push(String(x.path));
     const meta = [];
-    if (x.room) meta.push('대화방');
-    if (x.mode) meta.push(modeLabel(x.mode));
+    if (x.everyday) meta.push(EVERYDAY_LABEL);
+    else {
+      if (x.room) meta.push('대화방');
+      if (x.mode) meta.push(modeLabel(x.mode));
+    }
     if (x.remote) meta.push('원격');
     if (x.model) meta.push(`모델 ${String(x.model)}`);
     if (x.effort) meta.push(`effort ${String(x.effort)}`);
@@ -61,5 +68,5 @@
     return best ? best.key : null;
   }
 
-  return { MODE_LABEL, modeLabel, tabTitle, tabTooltip, drawerSummary, pickProjectTab };
+  return { MODE_LABEL, EVERYDAY_LABEL, modeLabel, headModeLabel, tabTitle, tabTooltip, drawerSummary, pickProjectTab };
 });

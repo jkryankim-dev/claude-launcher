@@ -120,7 +120,7 @@ input[type=text], input[type=password], input[type=number], input:not([type]) { 
 .check { display: flex; align-items: center; gap: 8px; }
 .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
 .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.checks li { display: grid; grid-template-columns: 16px 180px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 12.5px; }
+.checks li { display: grid; grid-template-columns: 16px 190px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; font-size: 12.5px; }
 .checks li i { font-style: normal; font-weight: 700; }
 .checks .ok i { color: var(--ok); }
 .checks .warn i { color: var(--warn); }
@@ -555,3 +555,31 @@ code, .path-code { font: 12px var(--mono); color: var(--ink-2); overflow-wrap: a
 .tier-cell select.preset { height: 26px; font-size: 12px; background: var(--mbg); color: var(--mc); font-weight: 600; }
 .tier-text { font: 11.5px/1.35 var(--mono); color: var(--ink-2); overflow-wrap: anywhere; }
 .tier-tag { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--split-bg); color: var(--split); font: 600 10px/15px var(--font); vertical-align: 1px; white-space: nowrap; }
+
+/* ───────── 일상 대화: 목록 맨 위 특별 행 · 채팅 빈 화면 예시 ───────── */
+.row.everyday { --mc: var(--accent); --mbg: var(--accent-bg); }
+.ev-desc { display: block; margin-top: 2px; font-size: 12px; }
+.inline.center { justify-content: center; }
+.ev-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px; text-align: center; }
+.ev-empty .empty-title { font-size: 17px; font-weight: 600; margin: 0; }
+.ev-examples { display: flex; flex-direction: column; gap: 8px; align-items: stretch; min-width: min(320px, 80%); }
+.ev-ex { justify-content: center; }
+
+/* ───────── 필수 프로그램 설치: 점검 목록 단추 · 진행 대화상자 ───────── */
+.chip[data-checks] { cursor: pointer; }
+.checks .btn.sm { justify-self: end; }
+.inst-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.inst-item { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--panel-2); font-size: 12.5px; }
+.inst-item b { flex: none; min-width: 110px; }
+.ist { flex: none; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.inst-item.run .ist { color: var(--accent); }
+.inst-item.done .ist { color: var(--ok); }
+.inst-item.fail .ist, .inst-item.cancel .ist { color: var(--err); }
+.inst-item.manual .ist { color: var(--warn); }
+.inst-item .muted { flex: 1 1 100%; font-size: 11.5px; }
+.ifail { flex: 1 1 100%; margin: 0; max-height: 120px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); font: 11px/1.4 var(--mono); white-space: pre-wrap; color: var(--err); overflow-wrap: anywhere; }
+#inst-out { min-height: 80px; max-height: 30vh; }
+.dlg #inst-admin { margin: 0; font-size: 12px; }
+.glm-tier-note { margin: -2px 0 0; font-size: 12px; }
+#setup-login-row { flex-wrap: wrap; }
+#setup-login-row .muted { flex: 1 1 240px; font-size: 12px; }

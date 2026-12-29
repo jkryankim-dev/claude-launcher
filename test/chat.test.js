@@ -852,3 +852,48 @@ test('chat: 회귀 — 엄격한 가짜 SDK 입력 소비로 형태 위반을 �
   assert.equal(await loop, 'done', 'close 뒤 입력 스트림이 {done:true}으로 끝난다');
   assert.deepEqual(queries[0].inputReads.map(m => m.message.content), ['첫 메시지', '둘째'], '두 메시지 모두 온전한 형태로 전달');
 });
+
+// ── 일상 대화용 open 옵션: systemPrompt·settingSources·kind ──
+test('chat: open 옵션 systemPrompt — 문자열을 그대로 쓰고 appendSystemPrompt는 빈 줄로 이어 붙인다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk);
+  await opened(host, 'c1', { systemPrompt: '너는 일상 비서다.' });
+  assert.equal(queries[0].params.options.systemPrompt, '너는 일상 비서다.');
+  assert.deepEqual(queries[0].params.options.settingSources, ['user', 'project', 'local'], 'settingSources를 안 주면 기본값');
+  await opened(host, 'c2', { systemPrompt: '너는 일상 비서다.', appendSystemPrompt: '추가 지시' });
+  assert.equal(queries[1].params.options.systemPrompt, '너는 일상 비서다.\n\n추가 지시');
+  await opened(host, 'c3', { systemPrompt: '' });
+  assert.deepEqual(queries[2].params.options.systemPrompt, { type: 'preset', preset: 'claude_code' }, '빈 문자열은 안 준 것으로 본다');
+  host.closeAll();
+});
+
+test('chat: open 옵션 settingSources — 빈 배열도 준 것으로 본다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk);
+  await opened(host, 'c1', { settingSources: [] });
+  assert.deepEqual(queries[0].params.options.settingSources, []);
+  assert.deepEqual(queries[0].params.options.systemPrompt, { type: 'preset', preset: 'claude_code' }, 'systemPrompt를 안 주면 프리셋');
+  await opened(host, 'c2', { settingSources: ['user'] });
+  assert.deepEqual(queries[1].params.options.settingSources, ['user']);
+  await opened(host, 'c3', { settingSources: 'nope' });
+  assert.deepEqual(queries[2].params.options.settingSources, ['user', 'project', 'local'], '배열이 아니면 기본값');
+  host.closeAll();
+});
+
+test('chat: kind는 목록·init 이벤트에 실리고, 안 주면 기존 필드만 나간다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host, events } = makeHost(sdk);
+  await opened(host, 'c1', { kind: 'everyday' });
+  queries[0].push(sysInit());
+  const iev = await events.wait(e => e.type === 'init');
+  assert.equal(iev.kind, 'everyday');
+  assert.equal(host.list()[0].kind, 'everyday');
+  assert.deepEqual(Object.keys(host.list()[0]).sort(), ['busy', 'cwd', 'id', 'kind', 'model', 'pending', 'sessionId']);
+  host.close('c1');
+  await opened(host, 'c2');
+  queries[1].push(sysInit({ session_id: 's-2', uuid: 'u9' }));
+  const iev2 = await events.wait(e => e.type === 'init' && e.chat === 'c2');
+  assert.equal('kind' in iev2, false);
+  assert.equal('kind' in host.list()[0], false);
+  host.close('c2');
+});

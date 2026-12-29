@@ -187,25 +187,32 @@ function needsKey(project) {
   if (!project || project.mode === 'claude') return false;
   if (project.mode === 'glm') return true;
   const tiers = require('./tiers'); // 지연 로드(순환 방지 습관)
-  const t = tiers.normalizeTiers(project.tiers, undefined, project.tiers ? null : project.worker);
-  return tiers.TIER_IDS.some(id => tiers.tierProvider(t[id].model) === 'zai');
+  return tiers.hasGlmTier(tiers.normalizeTiers(project.tiers, undefined, project.tiers ? null : project.worker));
 }
 
-/** 원격 프로젝트 하나를 열 준비: 파일 동기화 + 세션·키·CLAUDE.md 전송 + 원격 환경 검증 */
+/** 원격 프로젝트 하나를 열 준비: 파일 동기화 + 세션·키·CLAUDE.md 전송 + 원격 환경 검증.
+ *  분담 모드인데 로컬에 z.ai 키가 없으면 막지 않고 키 없는 세션으로 연다 — 세션의 GLM 등급을 '품질' 프리셋
+ *  값(Claude 하위 모델)으로 바꿔 보내고, 키 전달·위임 스킬·CLAUDE.md 구간 심기는 건너뛴다(이미 있는 것은 지우지 않는다).
+ *  glm 모드는 키가 없으면 오류다(기존과 같다). */
 async function prepareOpen(project, { res, sessionExtra, key, ssh, spawn: spawnFn, timeoutMs } = {}) {
   if (!project || !project.remote) throw fail('no-remote', '원격 프로젝트가 아닙니다.');
-  if (needsKey(project) && !(typeof key === 'string' && key)) throw fail('no-key', 'z.ai 키가 없습니다. 런처 → 설정에서 z.ai 키를 저장한 뒤 다시 여세요.');
+  const hasKey = typeof key === 'string' && !!key;
+  const wantKey = needsKey(project);
+  if (project.mode === 'glm' && !hasKey) throw fail('no-key', 'z.ai 키가 없습니다. 런처 → 설정에서 z.ai 키를 저장한 뒤 다시 여세요.');
+  const noGlm = wantKey && !hasKey; // 분담인데 키가 없다 → GLM 등급을 대체한 세션으로 연다
   const launch = require('./launch'); // 순환 의존(launch ↔ remote) 방지: 호출 시점에 불러온다
+  const tiers = require('./tiers');
   const session = launch.sessionData(project, sessionExtra);
   delete session.keyFile;
   delete session.glmConfigDir;
+  if (noGlm) session.tiers = tiers.withoutGlm(tiers.normalizeTiers(session.tiers, undefined, session.tiers ? null : session.worker)).tiers;
   const agentSource = fs.readFileSync(path.join(res.runtimeDir, 'remote-apply.cjs'), 'utf8');
   const payload = buildPayload({
     session,
     launcherFiles: collectFiles(res.runtimeDir, 'runtime'),
-    claudeFiles: collectFiles(res.skillDir, 'skills/glm-delegate'),
-    claudeMd: typeof res.snippet === 'string' ? { text: res.snippet } : null,
-    key: needsKey(project) ? key : null,
+    claudeFiles: noGlm ? [] : collectFiles(res.skillDir, 'skills/glm-delegate'),
+    claudeMd: !noGlm && typeof res.snippet === 'string' ? { text: res.snippet } : null,
+    key: wantKey && hasKey ? key : null,
     checkPath: project.path,
   });
   const r = await runAgent(project.remote, payload, { agentSource, ssh, spawn: spawnFn, timeoutMs });

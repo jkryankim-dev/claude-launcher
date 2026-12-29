@@ -13,6 +13,8 @@ const claudemd = require('../src/core/claudemd');
 const sync = require('../src/core/sync');
 const secrets = require('../src/core/secrets');
 const remote = require('../src/core/remote');
+const tiers = require('../src/core/tiers');
+const checks = require('../src/core/checks');
 const { zaiRate } = require('../src/core/rate');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -318,4 +320,75 @@ test('config: 옛 config 파일(tiers 없음)을 읽으면 worker가 t2가 되�
   assert.deepEqual(c.projects[0].tiers, c.defaults.tiers);
   config.save(f, c);
   assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')).defaults.tiers.t2, { model: 'glm-5.3[1m]', effort: 'high' });
+});
+
+// ── z.ai 키가 없는 사용자: 등급 대체·전역 심기 판단·첫 실행 기본값·점검 항목 ──
+test('tiers.withoutGlm: GLM이 배정된 등급만 품질 프리셋 값으로 바꾼다(입력 불변·쓰레기 입력 무해)', () => {
+  const src = {
+    t1: { model: 'glm-5.3-flash', effort: 'low' }, t2: { model: 'glm-5.3', effort: 'max' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  };
+  const r = tiers.withoutGlm(src);
+  assert.deepEqual(r.replaced, ['t1', 't2']);
+  assert.deepEqual(r.tiers, {
+    t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' },
+    t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  });
+  assert.deepEqual(src.t1, { model: 'glm-5.3-flash', effort: 'low' }, '입력 불변');
+  const t1only = tiers.withoutGlm({ ...src, t2: { model: 'sonnet', effort: 'high' } });
+  assert.deepEqual(t1only.replaced, ['t1']);
+  assert.deepEqual(t1only.tiers.t2, { model: 'sonnet', effort: 'high' }, 'GLM이 아닌 등급은 그대로');
+  assert.deepEqual(tiers.withoutGlm(tiers.TIER_PRESETS.quality.tiers).replaced, [], '모두 Claude면 대체 없음');
+  assert.deepEqual(tiers.withoutGlm(null), { tiers: {}, replaced: [] });
+  assert.deepEqual(tiers.withoutGlm('x'), { tiers: {}, replaced: [] });
+  assert.deepEqual(tiers.withoutGlm({ t1: 'x', t2: { model: 'zzz-unknown', effort: '' } }), { tiers: { t2: { model: 'zzz-unknown', effort: '' } }, replaced: [] }, '모르는 모델 id는 그대로 두고 객체 아닌 등급은 뺀다');
+  assert.deepEqual(tiers.withoutGlm({}).replaced, [], '빈 배정표');
+});
+
+test('tiers.hasGlmTier: GLM 등급이 하나라도 있으면 true(깨진 입력은 false)', () => {
+  assert.equal(tiers.hasGlmTier(tiers.TIER_DEFAULTS), true);
+  assert.equal(tiers.hasGlmTier(tiers.TIER_PRESETS.quality.tiers), false);
+  assert.equal(tiers.hasGlmTier({ ...tiers.TIER_DEFAULTS, t1: { model: 'haiku', effort: '' } }), true, 't2만 GLM이어도 true');
+  assert.equal(tiers.hasGlmTier(null), false);
+  assert.equal(tiers.hasGlmTier('x'), false);
+  assert.equal(tiers.hasGlmTier({ t1: { model: 5 } }), false);
+});
+
+test('config.shouldPlantGlm: 설정 완료 × z.ai 키 × CLAUDE.md 토글 조합', () => {
+  assert.deepEqual(config.shouldPlantGlm({ setupDone: true, hasKey: true, claudeMdEnabled: true }), { skill: true, claudeMd: true });
+  assert.deepEqual(config.shouldPlantGlm({ setupDone: true, hasKey: true, claudeMdEnabled: false }), { skill: true, claudeMd: false }, '토글은 CLAUDE.md 구간에만 적용');
+  assert.deepEqual(config.shouldPlantGlm({ setupDone: true, hasKey: false, claudeMdEnabled: true }), { skill: false, claudeMd: false }, '키가 없으면 둘 다 심지 않는다');
+  assert.deepEqual(config.shouldPlantGlm({ setupDone: false, hasKey: true, claudeMdEnabled: true }), { skill: false, claudeMd: false });
+  assert.deepEqual(config.shouldPlantGlm({}), { skill: false, claudeMd: false });
+  assert.deepEqual(config.shouldPlantGlm(), { skill: false, claudeMd: false });
+  assert.deepEqual(config.shouldPlantGlm({ setupDone: 1, hasKey: 'yes', claudeMdEnabled: 1 }), { skill: false, claudeMd: false }, '불리언이 아니면 거짓으로 본다');
+});
+
+test('config.setupDefaults: 첫 실행 기본값 — 키 없으면 품질 프리셋, 사용자가 고친 배정표는 GLM 등급만 대체, 키 있으면 현행', () => {
+  const noKey = config.setupDefaults(undefined, false);
+  assert.deepEqual(noKey.tiers, tiers.TIER_PRESETS.quality.tiers, '값을 안 보내면 품질 프리셋');
+  assert.equal(noKey.mode, 'split', '기본 mode는 그대로');
+  assert.deepEqual(noKey.main, config.DEFAULTS.main);
+  const user = config.setupDefaults({ main: { model: 'opus', effort: 'low' }, tiers: { t2: { model: 'glm-4.7', effort: 'high' } } }, false);
+  assert.deepEqual(user.tiers, {
+    t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' }, t3: { model: 'sonnet', effort: '' }, t4: { model: 'opus', effort: '' },
+  }, '사용자 값에서 GLM 등급만 대체(t1·t2가 기본 GLM이므로 둘 다 바뀐다)');
+  assert.equal(user.main.model, 'opus');
+  assert.deepEqual(config.setupDefaults({ tiers: tiers.TIER_PRESETS.quality.tiers }, false).tiers, tiers.TIER_PRESETS.quality.tiers, '이미 GLM이 없으면 그대로');
+  const withKey = config.setupDefaults({ main: { model: 'opus', effort: 'low' }, tiers: { t2: { model: 'glm-4.7', effort: 'high' } } }, true);
+  assert.deepEqual(withKey.tiers.t2, { model: 'glm-4.7', effort: 'high' }, '키가 있으면 현행(정규화만)');
+  assert.deepEqual(config.setupDefaults(undefined, true), config.normalize({}).defaults, '빈 입력은 기본값 정규화와 같다');
+});
+
+test('checks.runAll: z.ai 키 항목 — 없으면 안내 수준(info), 있으면 ok', async () => {
+  const opts = { where: async () => [], execText: async () => ({ out: '', err: '' }), existsSync: () => false, env: {}, resolveClaude: () => null };
+  const no = await checks.runAll({ hasKey: false, ...opts });
+  const keyNo = no.items.find(i => i.id === 'key');
+  assert.equal(keyNo.level, 'info');
+  assert.equal(keyNo.label, 'z.ai 키');
+  assert.equal(keyNo.detail, '없음 — GLM 위임을 쓸 때만 필요합니다');
+  const yes = await checks.runAll({ hasKey: true, ...opts });
+  const keyYes = yes.items.find(i => i.id === 'key');
+  assert.equal(keyYes.level, 'ok');
+  assert.equal(keyYes.detail, 'Windows 계정으로 암호화해 저장됨');
 });

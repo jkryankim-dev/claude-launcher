@@ -93,6 +93,21 @@ test('modelGroups: 그룹 나눔·목록에 없는 현재 값 추가·중복 없
   assert.deepEqual(e[1].options.map(o => o.id), ['solo']); // 단일 문자열 허용
 });
 
+test('modelGroups: opts로 GLM 그룹 라벨 바꾸기·항목 잠금(z.ai 키 없는 사용자). opts 없으면 기존대로', () => {
+  const locked = T.modelGroups(GLM, CLAUDE, ['glm-old'], { glmLabel: 'GLM (z.ai 키 필요)', glmDisabled: true });
+  assert.equal(locked[0].label, 'GLM (z.ai 키 필요)');
+  assert.equal(locked[1].label, 'Claude 하위 모델 (구독)');
+  assert.ok(locked[0].options.every(o => o.locked === true), 'GLM 항목 전부 잠금');
+  assert.ok(locked[0].options.every(o => o.id !== undefined), 'id는 그대로(값을 바꾸지 않는다)');
+  assert.ok(locked[1].options.every(o => o.locked === undefined), 'Claude 항목은 잠그지 않는다');
+  assert.equal(locked[0].options[0].missing, true, '목록에 없는 현재 값도 잠금 표시와 함께 추가');
+  const noop = T.modelGroups(GLM, CLAUDE, [], {});
+  assert.equal(noop[0].label, 'GLM (z.ai)');
+  assert.ok(noop[0].options.every(o => o.locked === undefined));
+  const bad = T.modelGroups(GLM, CLAUDE, [], { glmLabel: 7, glmDisabled: 'x' });
+  assert.equal(bad[0].label, 'GLM (z.ai)', '이상한 opts는 무시');
+});
+
 test('tierSummary·shortTierModel·tierSummaryLong', () => {
   assert.equal(T.tierSummary(DEFS, DEFS), '1 flash·low  2 glm-5.3·max  3 sonnet  4 opus');
   assert.equal(T.tierSummary(undefined), '1 flash·low  2 glm-5.3·max  3 sonnet  4 opus'); // 옛 프로필

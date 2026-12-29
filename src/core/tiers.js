@@ -78,4 +78,31 @@ function matchPreset(tiers) {
 /** 렌더러용 프리셋 목록 [{ id, label, tiers }] (복사본) */
 function presetList() { return Object.entries(TIER_PRESETS).map(([id, p]) => ({ id, label: p.label, tiers: clone(p.tiers) })); }
 
-module.exports = { TIER_IDS, TIER_DEFAULTS, TIER_PRESETS, tierProvider, claudeAlias, normalizeTiers, matchPreset, presetList };
+/** 배정표에 GLM(z.ai)이 배정된 등급이 하나라도 있는지. 깨진 입력은 GLM 없음으로 본다 */
+function hasGlmTier(tiers) {
+  const t = tiers && typeof tiers === 'object' && !Array.isArray(tiers) ? tiers : {};
+  return TIER_IDS.some(id => t[id] && typeof t[id] === 'object' && tierProvider(t[id].model) === 'zai');
+}
+
+/** GLM이 배정된 등급을 '품질' 프리셋의 같은 등급 값(모델·effort)으로 바꾼 새 배정표.
+ *  z.ai 키가 없는 사용자에게 Claude 하위 모델로 그 자리를 맡길 때 쓴다.
+ *  GLM이 아닌 등급은 그대로 복사하고 입력은 바꾸지 않는다. 모르는 모델 id·빈 배정표·등급 누락 입력에도 예외 없이:
+ *  객체 아닌 등급은 결과에서 빠지고(호출처는 normalizeTiers를 먼저 거친 값을 넣는다), GLM 등급만 대체된다.
+ *  → { tiers: 새 배정표, replaced: ['t1', ...] } (replaced는 바뀐 등급 id 목록) */
+function withoutGlm(tiers) {
+  const t = tiers && typeof tiers === 'object' && !Array.isArray(tiers) ? tiers : {};
+  const out = {}, replaced = [];
+  for (const id of TIER_IDS) {
+    const cur = t[id] && typeof t[id] === 'object' ? t[id] : null;
+    if (!cur) continue;
+    if (tierProvider(cur.model) === 'zai') {
+      out[id] = clone(TIER_PRESETS.quality.tiers[id]);
+      replaced.push(id);
+    } else {
+      out[id] = { model: validModel(cur.model) || '', effort: validEffort(cur.effort) ?? '' };
+    }
+  }
+  return { tiers: out, replaced };
+}
+
+module.exports = { TIER_IDS, TIER_DEFAULTS, TIER_PRESETS, tierProvider, claudeAlias, normalizeTiers, matchPreset, presetList, hasGlmTier, withoutGlm };

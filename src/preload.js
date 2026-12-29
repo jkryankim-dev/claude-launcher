@@ -87,4 +87,10 @@ contextBridge.exposeInMainWorld('api', {
   calendarEvents: d => call('calendar:events', d),
   calendarRefresh: () => call('calendar:refresh'),
   calendarAddTask: taskId => call('calendar:addTask', taskId),
+  // 필수 프로그램 설치(찾기·설치·취소·로그인 창)
+  prereqStatus: () => call('prereq:status'),
+  prereqInstall: ids => call('prereq:install', { ids }),
+  prereqCancel: () => call('prereq:cancel'),
+  prereqLogin: () => call('prereq:login'),
+  onPrereqEvent: cb => subscribe('prereq:event', cb),
 });

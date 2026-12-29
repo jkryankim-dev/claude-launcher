@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { sessionData, isSessionId } = require('./launch');
+const tiers = require('./tiers');
 const { createRoomHost } = require('./room');
 
 const CHAT_ID_RE = /^c[0-9a-z]{8}$/;
@@ -58,6 +59,18 @@ function createBridge(deps) {
   };
   const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
+  // ── 일상 대화(kind:'everyday') 공통 ──
+  const isEv = p => !!(p && p.kind === 'everyday');
+  const clock = typeof now === 'function' ? now : Date.now; // 주입 가능한 시계(없으면 실제 시각)
+  const pad2 = n => String(n).padStart(2, '0');
+  /** 로컬 날짜(YYYY-MM-DD) — 일상 대화 프롬프트의 오늘 날짜 */
+  const localToday = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  /** 일상 대화 작업 폴더 보장: 없으면 만든다(recursive라 있으면 그대로). 실패는 기존 "폴더가 없습니다" 형식으로. */
+  function ensureEverydayDir(p) {
+    try { fs.mkdirSync(p.path, { recursive: true }); return { ok: true }; }
+    catch { return { ok: false, error: `폴더가 없습니다: ${p.path}` }; }
+  }
+
   // ── 대화 기록 ──
   async function historyList(projectId, opts = {}) {
     const p = findProject(projectId);
@@ -93,7 +106,7 @@ function createBridge(deps) {
   async function runsList(projectId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
-    if (p.remote) return { ok: true, runs: [] }; // .glm/runs는 원격 폴더에 있다
+    if (p.remote || isEv(p)) return { ok: true, runs: [] }; // .glm/runs는 원격 폴더에 있다. 일상 대화에는 위임 기록이 없다
     try { return { ok: true, runs: await runs.listRuns(p.path) }; } catch (e) { return { ok: false, error: msg(e) }; }
   }
   /** resume 사슬을 따라 올라가 맨 처음 실행을 찾는다(순환·끊긴 사슬에도 멈춘다) */
@@ -112,7 +125,7 @@ function createBridge(deps) {
   async function runsRead(projectId, runId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
-    if (p.remote) return { ok: true, run: null };
+    if (p.remote || isEv(p)) return { ok: true, run: null };
     if (!runs.isRunId(runId)) return { ok: false, error: '실행 id 형식이 올바르지 않습니다' };
     try {
       const run = await runs.readRun(p.path, runId);
@@ -128,7 +141,7 @@ function createBridge(deps) {
   function runsWatch(projectId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
-    if (watchers.has(projectId) || p.remote) return { ok: true };
+    if (watchers.has(projectId) || p.remote || isEv(p)) return { ok: true }; // 일상 대화는 감시할 위임 기록이 없다
     try {
       watchers.set(projectId, runs.watchRuns(p.path, () => { if (notifyRuns) notifyRuns({ projectId }); }, watchOpts));
       return { ok: true };
@@ -147,6 +160,7 @@ function createBridge(deps) {
   async function studioOrg(projectId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
+    if (isEv(p)) return { ok: true, enabled: false, org: null, warnings: [] }; // 일상 대화에는 조직도가 없다
     const enabled = !!(p.ext && p.ext.studio === true);
     if (!enabled || p.remote) return { ok: true, enabled, org: null, warnings: [] };
     let raw;
@@ -169,23 +183,34 @@ function createBridge(deps) {
 
   // ── 채팅 ──
   const chatProject = new Map(); // chatId → projectId (chatList가 projectId를 채우는 데 쓴다)
-  /** 프로젝트 검증(채팅 공통): 원격 금지·폴더 존재·glm 모드 키 */
+  /** 프로젝트 검증(채팅 공통): 원격 금지·폴더 존재·glm 모드 키. 일상 대화는 폴더를 없으면 만들고 키 검사를 건너뛴다. */
   function chatProjectOk(projectId) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
     if (p.remote) return { ok: false, error: '원격 프로젝트는 채팅을 아직 지원하지 않습니다. 터미널로 여세요' };
-    if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
-    if (p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
+    if (isEv(p)) {
+      const made = ensureEverydayDir(p);
+      if (!made.ok) return made;
+    } else if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
+    if (!isEv(p) && p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
     return { ok: true, p };
   }
   /** 세션 조립·open 공통 본문: chatOpen과 대화방 참가자가 같은 검증·환경 경로를 쓴다.
    *  over = { model, effort, appendExtra, forkSession }는 폴더 설정값을 덮어쓴다(안 주면 폴더 값 그대로).
-   *  forkSession은 resume과 함께일 때만 의미가 있다(원본을 복사해 새 세션 id로 참가). */
+   *  forkSession은 resume과 함께일 때만 의미가 있다(원본을 복사해 새 세션 id로 참가).
+   *  z.ai 키 유무(hasKey)를 조립에 넘긴다 — 분담 모드에서 키가 없으면 GLM 등급이 Claude 하위 모델로 대체되고
+   *  조직도 역할도 대체된 배정표로 푼다. 키 평문은 glm 모드에서만 읽는다(불필요하게 복호화하지 않는다). */
   async function openChatSession(p, { id, resume, model, effort, appendExtra, forkSession } = {}) {
-    if (p.ext && p.ext.studio === true) {
+    const keyOk = typeof hasKey === 'function' ? !!hasKey() : true;
+    if (isEv(p)) { // 일상 대화: 작업 폴더를 보장하고(없으면 만든다) 조직도·z.ai 키 경로를 건너뛴다
+      const made = ensureEverydayDir(p);
+      if (!made.ok) return made;
+    } else if (p.ext && p.ext.studio === true) {
       if (p.mode !== 'split') warn('조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.');
       else {
-        try { const st = await getStudio(); await st.ensureStudio(p.path, { tiers: p.tiers, mainModel: p.main && p.main.model }); } // 실패는 경고로만 — 채팅은 계속 연다
+        // 키가 없으면 GLM이 배정된 등급을 '품질' 프리셋 값으로 바꿔 넘긴다(역할이 GLM persona로 풀리지 않게)
+        const st = keyOk ? p.tiers : tiers.withoutGlm(tiers.normalizeTiers(p.tiers, undefined, p.tiers ? null : p.worker)).tiers;
+        try { const studio = await getStudio(); await studio.ensureStudio(p.path, { tiers: st, mainModel: p.main && p.main.model }); } // 실패는 경고로만 — 채팅은 계속 연다
         catch (e) { warn(`스튜디오 조직도 심기 실패(${p.name}): ${msg(e)}`); }
       }
     }
@@ -194,8 +219,10 @@ function createBridge(deps) {
       const buildChat = await getBuildChat();
       const extra = { ...sessionExtra(p) };
       if (resume) extra.resume = resume;
+      const over = { model, effort, appendExtra };
+      if (isEv(p)) over.today = localToday(new Date(clock())); // 오늘 날짜는 주입 가능한 시계에서(없으면 실제 시각)
       // 키(비밀값)는 여기서 환경으로만 흘러 들어가고, 반환값·이벤트·로그에는 나가지 않는다.
-      b = buildChat(sessionData(p, extra), { env: envBase, key: p.mode === 'glm' ? loadKey() : '', home }, { model, effort, appendExtra });
+      b = buildChat(sessionData(p, extra), { env: envBase, key: p.mode === 'glm' ? loadKey() : '', home, hasKey: keyOk }, over);
     } catch (e) { return { ok: false, error: msg(e) }; }
     if (!b || b.error) return { ok: false, error: (b && b.error) || '채팅 세션을 만들지 못했습니다' };
     const claudePath = resolveClaudeExe();
@@ -207,6 +234,9 @@ function createBridge(deps) {
         id: chatId, cwd: p.path, env: b.env, model: b.model, effort: b.effort, resume: b.resume || undefined,
         forkSession: b.resume && forkSession ? true : undefined,
         permissionMode: b.permissionMode || undefined, claudePath, extraArgs: b.extraArgs, appendSystemPrompt: b.appendSystemPrompt || undefined,
+        systemPrompt: typeof b.systemPrompt === 'string' && b.systemPrompt ? b.systemPrompt : undefined, // 일상 대화 프롬프트
+        settingSources: Array.isArray(b.settingSources) ? b.settingSources : undefined, // 빈 배열도 준 것으로 본다
+        kind: p.kind || undefined, // 세션 정보에 실어 나간다(일상 대화 식별)
       });
     } catch (e) { return { ok: false, error: msg(e) }; }
     if (!r || r.ok !== true) return { ok: false, error: (r && r.error) || '채팅 세션을 열지 못했습니다' };
@@ -219,13 +249,16 @@ function createBridge(deps) {
     const p = findProject(projectId);
     if (!p) return { ok: false, error: '프로젝트를 찾을 수 없습니다' };
     if (p.remote) return { ok: false, error: '원격 프로젝트는 채팅을 아직 지원하지 않습니다. 터미널로 여세요' };
-    if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
+    if (isEv(p)) { // 일상 대화: 폴더가 없으면 만든다(실패는 기존 오류 형식으로)
+      const made = ensureEverydayDir(p);
+      if (!made.ok) return made;
+    } else if (!existsSync(p.path)) return { ok: false, error: `폴더가 없습니다: ${p.path}` };
     let resume;
     if (wantResume !== undefined && wantResume !== null && wantResume !== '') {
       if (!isSessionId(wantResume)) return { ok: false, error: '이어하기 세션 id가 UUID 형식이 아닙니다' };
       resume = wantResume;
     }
-    if (p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' };
+    if (!isEv(p) && p.mode === 'glm' && !hasKey()) return { ok: false, error: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 z.ai 키를 저장하세요' }; // 일상 대화는 키 없이도 연다
     const r = await openChatSession(p, { resume });
     return r.ok ? { ok: true, chatId: r.chatId } : { ok: false, error: r.error };
   }

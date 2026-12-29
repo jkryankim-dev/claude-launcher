@@ -1,5 +1,5 @@
 'use strict';
-/* global api, MD, FMT, ROOMVIEW, TIERUI */
+/* global api, MD, FMT, ROOMVIEW, TIERUI, GLMUI */
 // 런처 안 대화방: 탭 하나가 방 하나. 문제를 두 채팅 참가자(A·B)가 번갈아 발언하며 함께 푼다.
 // 실제 방은 메인 프로세스의 대화방 호스트가 돌리고 이벤트(api.onRoomEvent)를 받아 그린다.
 // 탭 줄·사이드바는 workspace.js가 담당한다. 방 참가자의 chat:event는 ChatUI가 그리지 않는다(모르는 chatId 무시).
@@ -45,13 +45,16 @@ window.RoomUI = (() => {
     const defPid = projects.some(p => p.id === (project && project.id)) ? project.id : projects[0].id;
     // 폴더 이름 표기는 앱의 다른 곳과 같은 관례(프로젝트 이름)를 쓴다
     const folderOpts = pid => projects.map(p => `<option value="${esc(p.id)}"${p.id === pid ? ' selected' : ''}>${esc(p.name || p.id)}</option>`).join('');
-    // 모델 선택지는 그 참가자 폴더의 모드에 맞춰 거른다: GLM만 폴더는 GLM 그룹, 그 밖은 Claude 그룹
+    // 모델 선택지는 그 참가자 폴더의 모드에 맞춰 거른다: GLM만 폴더는 GLM 그룹, 그 밖은 Claude 그룹.
+    // z.ai 키가 없으면 GLM 그룹 라벨을 바꾸고 항목을 잠근다.
+    const keySaved = deps.keySaved ? deps.keySaved() : true;
     const modelOpts = pid => {
       const p = projects.find(x => x.id === pid) || null;
       const wantGlm = !!(p && p.mode === 'glm');
-      const groups = window.TIERUI ? TIERUI.modelGroups(deps.models('glm'), deps.models('claude'), []).filter((g, i) => (i === 0) === wantGlm) : [];
+      const groups = window.TIERUI ? TIERUI.modelGroups(deps.models('glm'), deps.models('claude'), [],
+        { glmLabel: GLMUI.glmGroupLabel(keySaved), glmDisabled: GLMUI.glmLocked(keySaved) }).filter((g, i) => (i === 0) === wantGlm) : [];
       return '<option value="">폴더 기본값</option>'
-        + groups.filter(g => g.options.length).map(g => `<optgroup label="${esc(g.label)}">${g.options.map(o => `<option value="${esc(o.id)}">${esc(o.label)}${o.missing ? ' (목록에 없음)' : ''}</option>`).join('')}</optgroup>`).join('');
+        + groups.filter(g => g.options.length).map(g => `<optgroup label="${esc(g.label)}">${g.options.map(o => `<option value="${esc(o.id)}"${o.locked ? ' disabled' : ''}>${esc(o.label)}${o.missing ? ' (목록에 없음)' : ''}</option>`).join('')}</optgroup>`).join('');
     };
     const part = (key, label) => `<fieldset class="ro-p"><legend>참가자 ${label}</legend>
 <label class="field"><span>이름</span><input type="text" class="ro-name" data-p="${key}" value="${label}" maxlength="20"></label>

@@ -273,6 +273,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
           cwd: msg.cwd,
         };
         if (Array.isArray(msg.agents) && msg.agents.length) ev.agents = msg.agents;
+        if (s.kind) ev.kind = s.kind; // 세션 종류(예: 일상 대화) — 없는 세션은 기존 필드만
         emit(s, ev);
         return;
       }
@@ -381,8 +382,12 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
   }
 
   // ── 공개 API ──
+  /** 세션 열기. systemPrompt(문자열)를 주면 claude_code 프리셋 대신 그 문자열을 시스템 프롬프트로 쓰고
+   *  (appendSystemPrompt가 함께 있으면 빈 줄을 두고 이어 붙인다), settingSources(배열, 빈 배열도 준 것으로 본다)를
+   *  주면 그 값을 쓴다. kind는 세션 정보(목록·init 이벤트)에 그대로 실어 나간다. 두 값을 주지 않은 호출의
+   *  query() 옵션은 지금과 완전히 같다. */
   async function open(opts) {
-    const { id, cwd, env, model, effort, resume, forkSession, permissionMode, claudePath, appendSystemPrompt, extraArgs } = opts || {};
+    const { id, cwd, env, model, effort, resume, forkSession, permissionMode, claudePath, appendSystemPrompt, extraArgs, systemPrompt, settingSources, kind } = opts || {};
     if (!id || typeof id !== 'string' || sessions.has(id)) {
       return { ok: false, error: sessions.has(id) ? '이미 열린 세션 id입니다' : '세션 id가 필요합니다' };
     }
@@ -395,6 +400,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     const s = {
       id,
       cwd: cwd || '',
+      kind: typeof kind === 'string' && kind ? kind : null,
       closed: false,
       busy: false,
       thinkingSeen: false,
@@ -411,7 +417,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     };
     sessions.set(id, s);
     const canUse = canUseTool.bind(s);
-    const options = { settingSources: ['user', 'project', 'local'], includePartialMessages: true, canUseTool: canUse, abortController: s.abort };
+    const options = { settingSources: Array.isArray(settingSources) ? settingSources : ['user', 'project', 'local'], includePartialMessages: true, canUseTool: canUse, abortController: s.abort };
     if (cwd !== undefined) options.cwd = cwd;
     if (env !== undefined) options.env = env; // 받은 그대로(호출자가 완성한 환경)
     if (model) options.model = model;
@@ -420,9 +426,11 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     if (resume && forkSession) options.forkSession = true; // 이어받기를 새 세션 id로 분기한다(resume 없이 오면 무시)
     if (permissionMode) options.permissionMode = permissionMode;
     if (claudePath) options.pathToClaudeCodeExecutable = claudePath;
-    options.systemPrompt = appendSystemPrompt
-      ? { type: 'preset', preset: 'claude_code', append: appendSystemPrompt }
-      : { type: 'preset', preset: 'claude_code' };
+    options.systemPrompt = typeof systemPrompt === 'string' && systemPrompt
+      ? (appendSystemPrompt ? `${systemPrompt}\n\n${appendSystemPrompt}` : systemPrompt)
+      : appendSystemPrompt
+        ? { type: 'preset', preset: 'claude_code', append: appendSystemPrompt }
+        : { type: 'preset', preset: 'claude_code' };
     if (extraArgs && typeof extraArgs === 'object') options.extraArgs = extraArgs;
     options.stderr = data => {
       for (const line of String(data).split('\n')) {
@@ -576,14 +584,18 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
   }
 
   function list() {
-    return [...sessions.values()].map(s => ({
-      id: s.id,
-      cwd: s.cwd,
-      sessionId: s.sessionId,
-      model: s.model,
-      busy: s.busy,
-      pending: s.pending.size,
-    }));
+    return [...sessions.values()].map(s => {
+      const out = {
+        id: s.id,
+        cwd: s.cwd,
+        sessionId: s.sessionId,
+        model: s.model,
+        busy: s.busy,
+        pending: s.pending.size,
+      };
+      if (s.kind) out.kind = s.kind; // 세션 종류(예: 일상 대화) — 없는 세션은 기존 필드만
+      return out;
+    });
   }
 
   return { open, send, respond, interrupt, setModel, setPermissionMode, commands, close, closeAll, list };

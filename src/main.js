@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn: cpSpawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 const config = require('./core/config');
@@ -23,12 +24,14 @@ const claudebin = require('./core/claudebin');
 const remote = require('./core/remote');
 const history = require('./core/history');
 const runs = require('./core/runs');
-const { runCapture, cleanEnv } = require('./core/proc');
+const prereq = require('./core/prereq');
+const { runCapture, cleanEnv, execText, killTree } = require('./core/proc');
 const { zaiRate } = require('./core/rate');
 const { createHost } = require('./core/ptyhost');
 const { createChatHost } = require('./core/chat');
 const { createBridge } = require('./core/bridge');
 const { createPlannerHost, subscriptionEnv } = require('./core/planner-host');
+const { createPrereqHost } = require('./core/prereq-host');
 const pkg = require('../package.json');
 
 // 개발 실행(npm start)에서만: CLAUDE_LAUNCHER_HOME으로 데이터 폴더를 바꿔 설치된 런처와 동시에 띄울 수 있다(중복 실행 잠금이 폴더 기준).
@@ -70,12 +73,19 @@ let roomHost = null; // 대화방(bridge가 만들고 여기 참조를 받는다
 let bridge = null; // IPC 본문(history/runs/studio/chat/room)
 let plannerHost = null; // 플래너(할 일·메모)·구글 캘린더 호스트
 let plannerTimer = null; // 마감 알림 tick(30초)
+let prereqHost = null; // 필수 프로그램 설치(찾기·설치·로그인 창)
 let startSessionMod = null; // runtime/start-session.mjs(buildChatSession — 처음 쓸 때 동적 import)
 let studioMod = null; // runtime/studio.mjs(ensureStudio·validateOrg)
 let allowClose = false;
 const updateState = { app: { state: 'idle' }, catalog: { state: 'idle' } };
 
-const loadCfg = () => config.load(P.config);
+// 설정을 읽는 지점마다 일상 대화 항목을 보장한다: 없으면 <런처 홈>\everyday로 만들어 목록 맨 앞에 넣고,
+// 런처 홈이 바뀌어 path가 어긋나면 고친다. 바꾼 것이 있을 때만 저장한다(ensureEveryday은 만들지 않고 판단만).
+const loadCfg = () => {
+  const c = config.load(P.config);
+  if (config.ensureEveryday(c, HOME)) saveCfg(c);
+  return c;
+};
 const saveCfg = c => config.save(P.config, c);
 function send(type, data = {}) { if (win && !win.isDestroyed()) win.webContents.send('event', { type, ...data }); }
 function sendRaw(ch, data) { if (win && !win.isDestroyed()) win.webContents.send(ch, data); }
@@ -94,10 +104,10 @@ function applyClaudeMd() {
 function syncManaged() {
   const c = loadCfg();
   const res = { runtime: sync.syncDir(P.bundledRuntime, P.runtime), skill: [] };
-  if (c.setupDone) {
-    res.skill = sync.syncDir(P.bundledSkill, P.skillDir);
-    if (c.settings.claudeMd) applyClaudeMd();
-  }
+  // 위임 스킬·CLAUDE.md 분담 구간은 설정을 마치고 z.ai 키가 있는 사용자에게만 심는다(없어도 이미 심은 것은 지우지 않는다)
+  const plant = config.shouldPlantGlm({ setupDone: c.setupDone, hasKey: secrets.hasKey(P.keyFile), claudeMdEnabled: c.settings.claudeMd });
+  if (plant.skill) res.skill = sync.syncDir(P.bundledSkill, P.skillDir);
+  if (plant.claudeMd) applyClaudeMd();
   return res;
 }
 function versionNote() {
@@ -164,7 +174,8 @@ async function openProjects(ids, layout) {
   const c = loadCfg();
   const list = ids.map(id => c.projects.find(p => p.id === id)).filter(Boolean);
   if (!list.length) return { ok: false, message: '열 폴더가 없습니다' };
-  const missing = list.filter(p => !p.remote && !fs.existsSync(p.path));
+  // 일상 대화는 폴더가 없어도 연다(채팅 호스트가 없으면 만든다)
+  const missing = list.filter(p => !p.remote && !config.isEveryday(p) && !fs.existsSync(p.path));
   if (missing.length) return { ok: false, message: `폴더가 없습니다: ${missing.map(p => p.path).join(', ')}` };
   const hasKey = secrets.hasKey(P.keyFile);
   if (!hasKey && list.some(p => p.mode === 'glm' && (layout === 'split' || p.openWith !== 'vscode'))) {
@@ -187,8 +198,9 @@ async function openProjects(ids, layout) {
   for (const p of openList) if (!p.remote && p.openWith !== 'chat') launch.writeSessionFile(HOME, p, extra); // 채팅은 세션 파일 없이 브리지가 환경을 만든다
   const ctx = { node: lastChecks.node || 'node', script: P.sessionScript, wt: lastChecks.wt };
   if (openList.some(p => p.remote)) { ctx.ssh = ssh || await remote.findSsh(); ctx.homeDir = os.homedir(); }
-  // 로컬 채팅 프로젝트는 터미널을 띄우지 않고 렌더러에 맡긴다(렌더러가 chatOpen을 호출한다)
-  const chatOpens = openList.filter(p => !p.remote && p.openWith === 'chat');
+  // 로컬 채팅 프로젝트는 터미널을 띄우지 않고 렌더러에 맡긴다(렌더러가 chatOpen을 호출한다).
+  // 일상 대화는 openWith와 무관하게 항상 채팅 열기 요청으로 돌린다.
+  const chatOpens = openList.filter(p => !p.remote && (config.isEveryday(p) || p.openWith === 'chat'));
   const termList = openList.filter(p => !chatOpens.includes(p));
   for (const p of chatOpens) sendRaw('chat:request-open', { projectId: p.id });
   let r = { ok: true };
@@ -205,7 +217,7 @@ async function openProjects(ids, layout) {
     }
   }
   const warn = [
-    r.ok && !hasKey && list.some(p => p.mode === 'split') ? 'z.ai 키가 없어 GLM 위임은 동작하지 않습니다' : '',
+    r.ok && !hasKey && list.some(p => p.mode === 'split') ? 'z.ai 키가 없어 GLM 등급은 Claude 하위 모델로 돌립니다' : '',
     ...failed,
   ].filter(Boolean).join('\n');
   return { ...r, warn };
@@ -225,6 +237,10 @@ async function termOpen(projectId, cols, rows, resume) {
   const c = loadCfg();
   const p = c.projects.find(x => x.id === projectId);
   if (!p) return { ok: false, message: '프로젝트를 찾을 수 없습니다' };
+  if (config.isEveryday(p)) { // 일상 대화는 터미널이 아니라 채팅 화면으로만 연다
+    sendRaw('chat:request-open', { projectId: p.id });
+    return { ok: false, message: '일상 대화는 채팅 화면으로만 열 수 있습니다.' };
+  }
   if (!p.remote && !fs.existsSync(p.path)) return { ok: false, message: `폴더가 없습니다: ${p.path}` };
   if (p.mode === 'glm' && !secrets.hasKey(P.keyFile)) return { ok: false, message: 'GLM만 모드는 z.ai 키가 필요합니다. 설정에서 키를 저장하세요' };
   const extra = { ...sessionExtra(c) };
@@ -424,6 +440,24 @@ function stopPlannerTicks() {
   if (plannerTimer) { clearInterval(plannerTimer); plannerTimer = null; }
 }
 
+// ───────── 필수 프로그램 설치(찾기·설치·로그인 창) ─────────
+function prereqApi() {
+  if (!prereqHost) {
+    prereqHost = createPrereqHost({
+      prereq,
+      send: (ch, d) => sendRaw(ch, d),
+      spawn: cpSpawn,
+      env: cleanEnv(process.env), // 설치가 끝나면 이 객체의 PATH를 갱신해 다음 실행에 반영한다
+      execText,
+      refreshChecks,
+      openExternal: url => { if (/^https:\/\//i.test(String(url))) shell.openExternal(String(url)); },
+      resolveClaude: claudebin.resolve,
+      killTree,
+    });
+  }
+  return prereqHost;
+}
+
 // ───────── 도구 ─────────
 async function toolGlmCheck() {
   const c = loadCfg();
@@ -497,7 +531,9 @@ async function checkUpdates(manual) {
 function completeSetup(d = {}) {
   const c = loadCfg();
   if (d.key) secrets.saveKey(P.keyFile, d.key);
-  if (d.defaults) c.defaults = config.normalize({ defaults: d.defaults }).defaults;
+  const keyOk = secrets.hasKey(P.keyFile);
+  // 키 없이 마치면 GLM이 배정된 등급을 Claude 하위 모델로 바꿔 저장한다(사용자가 고쳐 보낸 배정표는 GLM 등급만 대체)
+  if (d.defaults || !keyOk) c.defaults = config.setupDefaults(d.defaults, keyOk);
   c.settings.claudeMd = d.claudeMd !== false;
   c.setupDone = true;
   saveCfg(c);
@@ -512,7 +548,8 @@ function saveSettings(s = {}) {
   if (['wt', 'console'].includes(s.terminal)) n.terminal = s.terminal;
   if (typeof s.githubToken === 'string' && s.githubToken !== MASK) n.githubToken = s.githubToken.trim();
   saveCfg(c);
-  if (n.claudeMd !== prevMd) { if (n.claudeMd) applyClaudeMd(); else claudemd.remove(P.claudeMd); }
+  // CLAUDE.md 분담 구간도 z.ai 키가 있을 때만 심는다(끄는 것은 키와 무관하게 지운다 — syncManaged와 같은 원칙)
+  if (n.claudeMd !== prevMd) { if (n.claudeMd) { if (secrets.hasKey(P.keyFile)) applyClaudeMd(); } else claudemd.remove(P.claudeMd); }
   configureFeed();
   return getState();
 }
@@ -621,19 +658,29 @@ function registerIpc() {
     const p = loadCfg().projects.find(x => x.id === id);
     if (!p) return;
     if (p.remote) throw new Error('원격 프로젝트는 탐색기에서 열 수 없습니다.');
+    // 일상 대화 폴더는 폴더 동작 중 탐색기 열기만 허용한다 — 없으면 만든 뒤 연다
+    if (config.isEveryday(p)) { try { fs.mkdirSync(p.path, { recursive: true }); } catch (e) { throw new Error(String((e && e.message) || e)); } }
     const err = await shell.openPath(p.path); if (err) throw new Error(err);
   });
   h('defaults:save', d => { const c = loadCfg(); c.defaults = config.normalize({ defaults: d }).defaults; saveCfg(c); return getState(); });
   h('settings:save', s => saveSettings(s));
-  h('key:save', async k => { secrets.saveKey(P.keyFile, k); await refreshChecks(); return getState(); });
+  h('key:save', async k => {
+    secrets.saveKey(P.keyFile, k);
+    syncManaged(); // 키가 생겼으니 이제 위임 스킬·CLAUDE.md 분담 구간을 심는다
+    await refreshChecks();
+    return getState();
+  });
   h('key:delete', async () => { secrets.deleteKey(P.keyFile); await refreshChecks(); return getState(); });
   h('setup:complete', d => completeSetup(d));
   h('checks:run', async () => { await refreshChecks(); return getState(); });
   h('tool:glmCheck', () => toolGlmCheck());
   h('tool:claudeUpdate', () => toolClaudeUpdate());
   h('tool:reinstall', () => {
+    const c = loadCfg();
     const r = syncManaged();
-    return { code: 0, output: `세션 시작기: ${P.runtime} (바뀐 파일 ${r.runtime.length}개)\n위임 스킬: ${P.skillDir} (바뀐 파일 ${r.skill.length}개)${loadCfg().setupDone ? '' : '\n처음 설정을 마치면 위임 스킬을 설치합니다.'}` };
+    const note = !c.setupDone ? '\n처음 설정을 마치면 위임 스킬을 설치합니다.'
+      : !secrets.hasKey(P.keyFile) ? '\nz.ai 키를 저장하면 위임 스킬을 설치합니다.' : '';
+    return { code: 0, output: `세션 시작기: ${P.runtime} (바뀐 파일 ${r.runtime.length}개)\n위임 스킬: ${P.skillDir} (바뀐 파일 ${r.skill.length}개)${note}` };
   });
   h('update:check', manual => checkUpdates(!!manual));
   h('update:applyCatalog', () => {
@@ -711,6 +758,12 @@ function registerIpc() {
   hs('calendar:events', d => PH().events(d));
   hs('calendar:refresh', () => PH().refresh());
   hs('calendar:addTask', taskId => PH().addTaskToCalendar(taskId));
+  // 필수 프로그램 설치 — 진행 이벤트는 prereq:event로 main → 렌더러로 나간다(preload의 onPrereqEvent)
+  const PR = () => prereqApi();
+  h('prereq:status', () => PR().status());
+  hs('prereq:install', d => PR().install(d && typeof d === 'object' ? d.ids : d));
+  hs('prereq:cancel', () => PR().cancel());
+  hs('prereq:login', () => PR().login());
 }
 
 // ───────── 창·수명 ─────────
@@ -730,6 +783,7 @@ function createWindow(note) {
     if (!confirmEndSessions('닫기')) { e.preventDefault(); return; }
     allowClose = true;
     if (ptyHost) ptyHost.killAll();
+    if (prereqHost) prereqHost.cancel(); // 실행 중인 설치도 끝낸다
     closeChats(); // 채팅 세션·실행 기록 감시도 함께 닫는다
   });
   win.on('closed', () => { win = null; });
@@ -737,7 +791,7 @@ function createWindow(note) {
 function start() {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { if (ptyHost) ptyHost.killAll(); closeChats(); stopPlannerTicks(); });
+  app.on('before-quit', () => { if (ptyHost) ptyHost.killAll(); if (prereqHost) prereqHost.cancel(); closeChats(); stopPlannerTicks(); });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     fs.mkdirSync(HOME, { recursive: true });

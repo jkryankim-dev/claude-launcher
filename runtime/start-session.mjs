@@ -56,6 +56,26 @@ export function resolveTiers(s) {
 }
 const dot = t => (t.effort ? `${t.model} · ${t.effort}` : t.model);
 
+// ── z.ai 키가 없을 때의 등급 대체(src/core/tiers.js withoutGlm과 같은 규칙 — 런타임은 core를 require할 수 없어 복제) ──
+const TIER_NO_KEY = {
+  t1: { model: 'haiku', effort: '' }, t2: { model: 'sonnet', effort: '' },
+  t3: { model: 'opus', effort: '' }, t4: { model: 'opus', effort: '' },
+};
+/** GLM이 배정된 등급을 '품질' 프리셋 값으로 바꾼 새 배정표. GLM이 아닌 등급은 그대로(입력 불변).
+ *  → { tiers, replaced } — replaced는 바뀐 등급 id 목록. 객체 아닌 등급은 결과에서 빠진다(호출처는 resolveTiers를 거친 값을 넣는다). */
+export function withoutGlmTiers(tiers) {
+  const t = tiers && typeof tiers === 'object' && !Array.isArray(tiers) ? tiers : {};
+  const out = {}, replaced = [];
+  for (const id of TIER_IDS) {
+    const cur = t[id] && typeof t[id] === 'object' ? t[id] : null;
+    if (!cur) continue;
+    if (isGlm(cur.model)) { out[id] = { ...TIER_NO_KEY[id] }; replaced.push(id); }
+    else out[id] = { model: cur.model, effort: cur.effort };
+  }
+  return { tiers: out, replaced };
+}
+const tierNums = ids => ids.map(id => TIER_IDS.indexOf(id) + 1).join('·');
+
 /** 분담(split) 세션에서 메인에게 줄 등급 배정 지침(한국어 마크다운). split이 아니면 ''.
  *  Claude인데 별칭을 모르는 등급은 '메인이 직접'으로 쓰고 warnings(배열)에 한 줄 남긴다. 순수 함수 */
 export function renderTierBrief(s, warnings = []) {
@@ -115,6 +135,29 @@ export function renderTierBrief(s, warnings = []) {
   return L.join('\n');
 }
 
+// ── 일상 대화 프롬프트(src/core/everyday.js와 같은 문안 — 런타임은 core를 require할 수 없어 복제) ──
+/** 일상 대화의 시스템 프롬프트 전체 문자열. cwd가 없으면 폴더 문단을, today가 없으면 날짜 줄을 뺀다. */
+export function everydayPrompt({ cwd, today } = {}) {
+  const folder = typeof cwd === 'string' && cwd.trim()
+    ? `이 대화의 작업 폴더는 ${cwd} 이다. 사용자가 파일로 저장해 달라고 하면 이 폴더에 저장하고, 저장한 파일 이름을 알려 준다. 사용자가 요청하지 않으면 파일을 만들거나 컴퓨터의 다른 곳을 건드리지 않는다.`
+    : null;
+  const date = typeof today === 'string' && today.trim() ? `오늘 날짜는 ${today} 이다.` : null;
+  return [
+    '너는 Claude다. 이 대화에서는 사용자의 일상적인 일을 돕는 개인 비서로 일한다. 질문에 답하기, 글 쓰기와 고치기, 번역, 요약, 자료 조사, 계획 세우기, 생각 정리 같은 일이다.',
+    '사용자는 개발자가 아닐 수 있다. 사용자가 먼저 꺼내지 않는 한 코드, 터미널, 파일 경로 이야기를 하지 않는다. 전문 용어는 풀어서 쓴다.',
+    '사용자가 쓴 언어로 답한다. 먼저 답을 말하고, 필요한 만큼만 설명을 붙인다. 가벼운 질문에는 짧게, 깊은 질문에는 충분히 답한다.',
+    '최근 일, 가격, 일정, 법·제도처럼 바뀌는 사실은 기억에 기대지 말고 웹 검색으로 확인한 뒤 답한다. 확인하지 못한 것은 확인하지 못했다고 말한다.',
+    folder,
+    date,
+  ].filter(Boolean).join('\n\n');
+}
+
+/** 로컬 날짜(YYYY-MM-DD). 일상 대화 프롬프트의 오늘 날짜. */
+function localToday(d = new Date()) {
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 /** extraArgs 토큰에서 --append-system-prompt(공백 값·= 형식)를 뽑아 낸다 → { tokens(제거된 나머지), values } */
 function takeAppendArgs(tokens) {
   const rest = [], values = [];
@@ -161,8 +204,10 @@ export function chromeDefault(s, env = process.env) {
   return !(s.ext && s.ext.chrome === false); // 폴더별 끄기 옵션(나중에 붙일 자리)
 }
 
-/** 세션 설정 → claude 인자·환경. 순수 함수(테스트 대상). */
-export function buildSession(s, { env = process.env, key = '', home = os.homedir() } = {}) {
+/** 세션 설정 → claude 인자·환경. 순수 함수(테스트 대상).
+ *  hasKey: z.ai 키 보유(기본 true — 옛 호출은 키 있는 것으로 본다). 분담 모드에서 키가 없으면 GLM이 배정된 등급을
+ *  '품질' 프리셋 값(Claude 하위 모델)으로 바꿔 조립하고 경고 한 줄을 남긴다. glm 모드의 키 없음 오류는 그대로다. */
+export function buildSession(s, { env = process.env, key = '', home = os.homedir(), hasKey = true } = {}) {
   const e = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined || STRIP.test(k) || STRIP_EXACT.has(k.toUpperCase())) continue;
@@ -192,7 +237,15 @@ export function buildSession(s, { env = process.env, key = '', home = os.homedir
     args.push('--model', s.main.model);
     if (useEffort(s.main.effort)) args.push('--effort', s.main.effort);
     if (s.mode === 'split') {
-      const tiers = resolveTiers(s);
+      let tiers = resolveTiers(s);
+      if (hasKey === false) { // 키가 없으면 GLM 등급을 Claude 하위 모델로 대체(대체된 것이 있을 때만 알린다)
+        const sub = withoutGlmTiers(tiers);
+        if (sub.replaced.length) {
+          tiers = sub.tiers;
+          s = { ...s, tiers }; // renderTierBrief가 같은 배정표를 쓰게
+          warnings.push(`z.ai 키가 없어 ${tierNums(sub.replaced)}등급을 Claude 하위 모델로 돌립니다.`);
+        }
+      }
       if (TIER_IDS.some(id => isGlm(tiers[id].model))) {
         e.GLM_DELEGATE = 'on';
         const pick = isGlm(tiers.t2.model) ? tiers.t2 : isGlm(tiers.t1.model) ? tiers.t1 : null;
@@ -242,13 +295,14 @@ export function defaultStudioTool() {
 }
 
 /** ext.studio 세션에서 claude를 띄우기 전에 조직도를 심는다. 안내 문구 한두 줄을 돌려주고
- *  어떤 실패도 던지지 않는다(실패는 경고 문구로만 — 세션 시작은 계속된다). */
-export async function runStudioEnsure(s, { tool = defaultStudioTool() } = {}) {
+ *  어떤 실패도 던지지 않는다(실패는 경고 문구로만 — 세션 시작은 계속된다).
+ *  tiers를 주면 세션의 배정표 대신 그 값으로 역할을 푼다(z.ai 키가 없어 대체된 배정표를 넘길 때 쓴다). */
+export async function runStudioEnsure(s, { tool = defaultStudioTool(), tiers } = {}) {
   if (!s || !s.ext || s.ext.studio !== true) return [];
   if (s.mode !== 'split') return ['조직도는 분담 모드에서만 씁니다 — 이번 세션에는 심지 않았습니다.'];
   try {
     const mod = await import(pathToFileURL(path.resolve(tool)).href);
-    const r = await mod.ensureStudio(s.path, { tiers: resolveTiers(s), mainModel: s.main && s.main.model });
+    const r = await mod.ensureStudio(s.path, { tiers: tiers || resolveTiers(s), mainModel: s.main && s.main.model });
     const lines = [];
     if (r && r.seeded) lines.push('게임 스튜디오 조직도를 만들었습니다 — .studio/ORG.md');
     if (r && Array.isArray(r.warnings)) for (const w of r.warnings.slice(0, 2)) lines.push(`스튜디오 경고: ${w}`);
@@ -288,9 +342,13 @@ export function chatExtraArgs(str) {
 /** 채팅(런처 안 화면)용 세션 구성. 환경은 터미널 세션과 완전히 같은 코드 경로(buildSession)에서 나온다.
  *  glm 모드의 configDir(대화 기록 위치)도 돌려준다. over는 대화방 참가자용 덮어쓰기(기존 호출은 그대로):
  *  model/effort는 모드의 실제 모델(glm이면 worker, 아니면 main)을 바꾸고(환경·인자가 함께 따라온다),
- *  appendExtra는 appendSystemPrompt 끝에 \n\n로 붙는다. */
-export function buildChatSession(s, { env = process.env, key = '', home = os.homedir() } = {}, over = {}) {
-  let sess = s;
+ *  appendExtra는 appendSystemPrompt 끝에 \n\n로 붙는다. today는 일상 대화 프롬프트의 오늘 날짜(YYYY-MM-DD,
+ *  안 주면 로컬 오늘 날짜). hasKey는 buildSession으로 그대로 흘러간다(분담에서 키 없으면 GLM 등급을 대체).
+ *  일상 대화(kind:'everyday')는 배정표·조직도 문안과 --chrome 기본값을 붙이지 않고
+ *  systemPrompt(전용 프롬프트 문자열)·settingSources([])를 더해 돌려준다. */
+export function buildChatSession(s, { env = process.env, key = '', home = os.homedir(), hasKey = true } = {}, over = {}) {
+  const everyday = !!(s && s.kind === 'everyday');
+  let sess = everyday && s.mode !== 'claude' ? { ...s, mode: 'claude' } : s; // 일상 대화는 claude 모드 고정(방어)
   const o = over && typeof over === 'object' ? over : {};
   const om = typeof o.model === 'string' ? o.model.trim() : '';
   const oe = typeof o.effort === 'string' ? o.effort.trim() : null;
@@ -300,7 +358,7 @@ export function buildChatSession(s, { env = process.env, key = '', home = os.hom
     sess = { ...sess, [side]: { ...cur, model: om || cur.model, effort: oe === null ? cur.effort : oe } };
   }
   const appendExtra = typeof o.appendExtra === 'string' && o.appendExtra.trim() ? o.appendExtra : '';
-  const b = buildSession(sess, { env, key, home });
+  const b = buildSession(sess, { env, key, home, hasKey });
   if (b.error) return { error: b.error };
   const { extraArgs: rawExtra, permissionMode } = chatExtraArgs(s.extraArgs || '');
   // --append-system-prompt는 SDK 옵션 systemPrompt.append로 보낸다(extraArgs에 중복으로 넣지 않는다). 배정표 뒤에 사용자 값을 잇는다.
@@ -314,17 +372,19 @@ export function buildChatSession(s, { env = process.env, key = '', home = os.hom
   const worker = s.mode === 'glm';
   const model = worker ? sess.worker.model : sess.main.model;
   const effort = worker ? sess.worker.effort : sess.main.effort;
+  const chrome = b.chrome && !everyday; // 일상 대화는 --chrome을 기본으로 붙이지 않는다(사용자가 extraArgs에 쓴 것은 존중)
   return {
     env: b.env,
     model,
     effort: useEffort(effort) ? effort : null,
-    extraArgs: b.chrome ? { chrome: null, ...(extraArgs || {}) } : extraArgs, // chrome 먼저, 그다음 사용자 인자
+    extraArgs: chrome ? { chrome: null, ...(extraArgs || {}) } : extraArgs, // chrome 먼저, 그다음 사용자 인자
     permissionMode: permissionMode || null,
     appendSystemPrompt,
     configDir: worker ? (b.env.CLAUDE_CONFIG_DIR || null) : null,
     resume: isUuid(s.resume) ? s.resume : null,
     warnings: b.warnings,
-    chrome: b.chrome,
+    chrome,
+    ...(everyday ? { systemPrompt: everydayPrompt({ cwd: s.path, today: typeof o.today === 'string' && o.today.trim() ? o.today.trim() : localToday() }), settingSources: [] } : {}),
   };
 }
 
@@ -418,6 +478,16 @@ function visibleEnv(e) {
   return Object.fromEntries(keys.map(k => [k, k === 'ANTHROPIC_AUTH_TOKEN' ? '***' : e[k]]));
 }
 
+/** 세션 시점의 z.ai 키 유무: 세션 파일에 hasKey 불리언이 실려 오면 그것을 쓰고, 아니면 키 파일이
+ *  있고(0바이트 아니고) 내용이 있는지 본다(세션 파일을 만든 뒤에 키를 넣어도 다음 실행부터 GLM이 살아난다).
+ *  판단할 수 없으면 키가 있는 것으로 본다(옛 세션·옛 동작 호환). */
+function sessionHasKey(s) {
+  if (s && typeof s.hasKey === 'boolean') return s.hasKey;
+  const f = s && typeof s.keyFile === 'string' && s.keyFile ? s.keyFile : '';
+  if (!f) return true;
+  try { return fs.statSync(f).size > 0; } catch { return false; }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const val = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
@@ -433,10 +503,15 @@ async function main() {
   try { s = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 없음 */ }
   if (!s) return fail(`세션 설정을 찾을 수 없습니다: ${file || '(--project 없음)'}. 런처에서 다시 열어 주세요.`, null);
   if (!fs.existsSync(s.path)) return fail(`폴더가 없습니다: ${s.path}`, null);
-  const b = buildSession(s, { key: s.mode === 'glm' ? readKey(s.keyFile) : '' });
+  const keyOk = sessionHasKey(s);
+  const b = buildSession(s, { key: s.mode === 'glm' ? readKey(s.keyFile) : '', hasKey: keyOk });
   if (b.error) return fail(b.error, s);
   header(s, b);
-  if (!dry && s.ext && s.ext.studio === true) for (const l of await runStudioEnsure(s)) out(l); // 실패해도 계속
+  // 조직도도 세션과 같은(키가 없으면 대체된) 배정표로 역할을 푼다
+  if (!dry && s.ext && s.ext.studio === true) {
+    const studioTiers = keyOk ? undefined : withoutGlmTiers(resolveTiers(s)).tiers;
+    for (const l of await runStudioEnsure(s, { tiers: studioTiers })) out(l); // 실패해도 계속
+  }
   for (const w of b.warnings || []) out(`\x1b[33m⚠\x1b[0m ${w}`);
   if (dry) { out(JSON.stringify({ args: b.args, env: visibleEnv(b.env) }, null, 2)); return; }
   const bin = resolveClaude();

@@ -59,19 +59,25 @@
     return isGlm(model) && list && list.length ? list[list.length - 1] : '';
   }
 
-  /** 모델 선택지 구성: [{ label: 'GLM (z.ai)', options: [{id,label,missing}] }, { label: 'Claude 하위 모델 (구독)', ... }].
-   *  current(현재 값들)가 어느 목록에도 없으면 모델 id의 종류(glm 여부)에 따라 해당 그룹 맨 앞에 missing:true로 추가한다 */
-  function modelGroups(glmModels, claudeModels, current) {
+  /** 모델 선택지 구성: [{ label: 'GLM (z.ai)', options: [{id,label,missing,locked}] }, { label: 'Claude 하위 모델 (구독)', ... }].
+   *  current(현재 값들)가 어느 목록에도 없으면 모델 id의 종류(glm 여부)에 따라 해당 그룹 맨 앞에 missing:true로 추가한다.
+   *  opts = { glmLabel, glmDisabled }: z.ai 키가 없을 때 GLM 그룹 라벨을 바꾸고 항목에 locked:true를 붙인다
+   *  (선택은 못 하지만 이미 골라 저장된 값은 그대로 보여 준다 — 값 자체는 바꾸지 않는다). */
+  function modelGroups(glmModels, claudeModels, current, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const glmLabel = typeof o.glmLabel === 'string' && o.glmLabel ? o.glmLabel : 'GLM (z.ai)';
+    const glmDisabled = o.glmDisabled === true;
     const conv = list => (Array.isArray(list) ? list : []).filter(m => m && m.id).map(m => ({ id: m.id, label: m.label || m.id, missing: false }));
     const glm = conv(glmModels), claude = conv(claudeModels);
-    const known = new Set([...glm, ...claude].map(o => o.id));
+    const known = new Set([...glm, ...claude].map(x => x.id));
     for (const c of [].concat(current == null ? [] : current)) {
       const id = str(c).trim();
       if (!id || known.has(id)) continue;
       known.add(id);
       (isGlm(id) ? glm : claude).unshift({ id, label: id, missing: true });
     }
-    return [{ label: 'GLM (z.ai)', options: glm }, { label: 'Claude 하위 모델 (구독)', options: claude }];
+    const glmOut = glmDisabled ? glm.map(x => ({ ...x, locked: true })) : glm;
+    return [{ label: glmLabel, options: glmOut }, { label: 'Claude 하위 모델 (구독)', options: claude }];
   }
 
   /** 현재 등급 값과 같은 프리셋 id(presets: [{id,label,tiers}]) 또는 null. 일부 등급만 있으면 defaults로 채워 비교한다 */

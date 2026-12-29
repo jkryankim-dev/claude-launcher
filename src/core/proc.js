@@ -39,4 +39,4 @@ function runCapture(file, args, { cwd, env, timeout = 300000, verbatim = false }
     child.on('close', code => { clearTimeout(t); resolve({ code: code ?? -1, timedOut, output: out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '') }); });
   });
 }
-module.exports = { IS_WIN, cleanEnv, execText, where, runCapture };
+module.exports = { IS_WIN, cleanEnv, execText, where, runCapture, killTree };

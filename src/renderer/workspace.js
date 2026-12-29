@@ -41,6 +41,7 @@ window.WS = (() => {
   };
 
   const cur = () => (deps ? deps.projects().find(p => p.id === st.projectId) : null);
+  const isEv = p => !!(p && p.kind === 'everyday'); // 일상 대화(코딩이 아닌 개인 비서) 특수 프로젝트
   const canChat = () => hasApi('chatOpen') && hasApi('onChatEvent') && hasApi('chatSend');
   const canRoom = () => hasApi('roomOpen') && hasApi('onRoomEvent') && hasApi('roomSend');
   const histKey = () => (st.hist ? `hist:${st.hist.projectId}:${st.hist.sessionId}` : 'hist:\0');
@@ -148,7 +149,8 @@ window.WS = (() => {
   function renderProjSelect() {
     const sel = $('#ws-project');
     if (!sel) return;
-    const ps = deps.projects();
+    // 일상 대화는 콤보 맨 위에 둔다(사용자가 순서를 바꿨어도 표시만 맨 위로)
+    const ps = [...deps.projects().filter(isEv), ...deps.projects().filter(p => !isEv(p))];
     sel.innerHTML = ps.map(p => `<option value="${esc(p.id)}"${p.id === st.projectId ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
     sel.disabled = !ps.length;
     const p = cur();
@@ -160,6 +162,7 @@ window.WS = (() => {
       $('[data-k="chat"]', menu).hidden = !chatOk;
       const roomOk = canRoom() && !(p && p.remote);
       $('[data-k="room"]', menu).hidden = !roomOk;
+      $('[data-k="term"]', menu).hidden = isEv(p); // 일상 대화는 채팅 화면으로만 연다
     }
   }
 
@@ -243,6 +246,12 @@ window.WS = (() => {
 
   // ── 새 대화
   function newSession(kind) {
+    if (kind === 'everyday') { // 새 세션 메뉴 맨 위 항목
+      const ev = (deps.projects() || []).find(isEv);
+      if (!ev) { deps.toast('일상 대화를 아직 준비하지 못했습니다. 잠시 뒤 다시 시도하세요', 'warn'); return; }
+      openChat(ev);
+      return;
+    }
     const p = cur();
     if (!p) { deps.toast('프로젝트를 먼저 추가하세요', 'warn'); return; }
     const k = kind || (p.openWith === 'chat' && canChat() ? 'chat' : 'term');
@@ -282,6 +291,7 @@ window.WS = (() => {
       model: pair.model || '',
       effort: pair.effort && pair.effort !== 'off' ? pair.effort : '',
       remote: !!(p && p.remote),
+      everyday: isEv(p), // 일상 대화 탭은 툴팁에서 폴더 경로 대신 '일상 대화'를 쓴다
     };
   }
   function renderTabs() {
@@ -297,7 +307,7 @@ window.WS = (() => {
         if (!v) continue;
         const pi = tabProjInfo(v.projectId);
         const title = v.title || '새 대화';
-        parts.push(`<button type="button" class="tab chat-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode || v.mode, model: v.model || pi.model, effort: pi.effort, remote: pi.remote }))}">`
+        parts.push(`<button type="button" class="tab chat-tab ${esc(v.mode)}${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode || v.mode, model: v.model || pi.model, effort: pi.effort, remote: pi.remote, everyday: pi.everyday }))}">`
           + `<i class="dot ${esc(v.mode)}"></i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, title))}</span>`
           + (v.pending > 0 ? '<i class="tab-pend" title="권한 대기 중"></i>' : '')
           + (v.busy ? '<i class="tab-busy" title="응답 중"></i>' : '')
@@ -307,7 +317,7 @@ window.WS = (() => {
         if (!v) continue;
         const pi = tabProjInfo(v.projectId);
         const title = v.title || '대화방';
-        parts.push(`<button type="button" class="tab room-tab${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode, room: true, remote: pi.remote }))}">`
+        parts.push(`<button type="button" class="tab room-tab${st.active === t.key ? ' on' : ''}" data-tab="${esc(t.key)}" title="${esc(WSTAB.tabTooltip({ folder: pi.folder, title, path: pi.path, mode: pi.mode, room: true, remote: pi.remote, everyday: pi.everyday }))}">`
           + `<i class="rt-ico" aria-hidden="true">◈</i><span class="tl">${esc(WSTAB.tabTitle(pi.folder, title))}</span>`
           + (v.pending > 0 ? '<i class="tab-pend" title="권한 대기 중"></i>' : '')
           + (v.busy ? '<i class="tab-busy" title="발언 중"></i>' : '')
@@ -471,7 +481,7 @@ window.WS = (() => {
 <div class="hist-title"><b></b><span class="muted"></span></div>
 <div class="hist-actions">
 <button type="button" class="btn sm" data-h="resume-chat"${canChat() && p && !p.remote ? '' : ' hidden'}>채팅으로 이어하기</button>
-<button type="button" class="btn sm" data-h="resume-term">터미널로 이어하기</button>
+<button type="button" class="btn sm" data-h="resume-term"${isEv(p) ? ' hidden' : ''}>터미널로 이어하기</button>
 </div>
 </div>
 <div class="hist-body" id="hist-body">
@@ -765,13 +775,13 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
   function applyDrawer() {
     const d = $('#ws-drawer');
     if (!d) return;
-    d.hidden = !st.projectId;
+    d.hidden = !st.projectId || isEv(cur()); // 일상 대화에는 위임 현황·조직도가 없다
     const wrap = $('.drawer-wrap', d);
     if (wrap) wrap.hidden = !st.drawerOpen;
     updateDrawerSummary();
   }
   function toggleDrawer(force) {
-    if (!st.projectId) return;
+    if (!st.projectId || isEv(cur())) return;
     st.drawerOpen = force == null ? !st.drawerOpen : !!force;
     try { localStorage.setItem(LS.drawer, st.drawerOpen ? '1' : '0'); } catch { /* 무시 */ }
     applyDrawer();
@@ -876,6 +886,7 @@ ${r.brief ? `<div class="tsec">지침</div><pre class="det-pre">${esc(r.brief)}<
 <button type="button" id="ws-new" class="btn sm">새 대화</button>
 <button type="button" id="ws-new-choose" class="btn ghost sm" aria-label="새 대화 방식 고르기" title="새 대화 방식 고르기">▾</button>
 <div class="menu" id="ws-new-menu" hidden>
+<button type="button" data-k="everyday">일상 대화</button>
 <button type="button" data-k="chat">채팅으로 새 대화</button>
 <button type="button" data-k="room">대화방 열기 (두 참가자)</button>
 <button type="button" data-k="term">터미널로 새 대화</button>
