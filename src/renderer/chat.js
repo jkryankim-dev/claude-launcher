@@ -1,5 +1,5 @@
 'use strict';
-/* global api, askConfirm, MD, FMT, WSTAB, GLMUI */
+/* global api, askConfirm, MD, FMT, WSTAB, GLMUI, CHATMODEL */
 // 런처 안 채팅: 탭 하나가 대화 세션 하나. 실제 세션은 메인 프로세스의 채팅 호스트(SDK)가 돌리고
 // 이벤트(api.onChatEvent)를 받아 그린다. 탭 줄·사이드바는 workspace.js가 담당한다.
 window.ChatUI = (() => {
@@ -534,8 +534,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   function syncModelSel(c) {
     const kind = c.project.mode === 'glm' ? 'glm' : 'claude';
     const list = deps.models(kind) || [];
-    const pair = c.project.mode === 'glm' ? c.project.worker : c.project.main;
-    const cur = c.model || (pair && pair.model) || ''; // 첫 응답 전에는 폴더 설정의 모델을 보여 준다
+    const cur = c.model || CHATMODEL.chatModelOf(c.project) || ''; // 첫 응답 전에는 폴더 설정의 모델을 보여 준다
     const keySaved = deps.keySaved ? deps.keySaved() : true;
     // z.ai 키가 없으면 GLM 모델은 선택하지 못하게 잠근다(현재 값은 그대로 보여 준다)
     let html = list.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}${GLMUI.optionLocked(keySaved, m.id) ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('');
@@ -972,13 +971,19 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   const show = id => { for (const c of chats.values()) c.el.hidden = c.id !== id; };
   const info = c => ({ id: c.id, title: c.title, projectId: c.projectId, sessionId: c.sessionId, busy: c.busy, pending: c.reqs.size, mode: c.project.mode, model: c.model, deleted: c.deleted, closed: c.closed });
   const views = () => [...chats.values()].map(info);
-  /** 프로젝트 목록이 갱신되면 열린 채팅의 project 객체를 최신으로 갈아 끼운다. 목록에서 빠진 폴더는 탭을 닫지 않고 (삭제된 폴더)로 표시한다 */
+  /** 프로젝트 목록이 갱신되면 열린 채팅의 project 객체를 최신으로 갈아 끼운다. 목록에서 빠진 폴더는 탭을 닫지 않고 (삭제된 폴더)로 표시한다.
+   *  폴더 설정의 채팅 모델(glm 모드는 worker, 나머지는 main)이 실제로 바뀌었으면 열린 채팅의 모델도 따라간다
+   *  (changeModel 경로 재사용 — 열린 세션은 chatSetModel, 닫힌 세션은 값만 기억). 모드가 바뀌었으면 모델을 건드리지 않고 project만 갱신한다. */
   function syncProjects(projects) {
     const list = Array.isArray(projects) ? projects : [];
     for (const c of chats.values()) {
       const p = list.find(x => x && x.id === c.projectId);
-      if (p) { c.project = p; c.deleted = false; }
-      else c.deleted = true;
+      if (p) {
+        const follow = CHATMODEL.modelFollow(c.project, p);
+        c.project = p;
+        c.deleted = false;
+        if (follow.changed) changeModel(c, follow.model); // 새 설정이 채팅에서 직접 고른 값보다 이긴다(마지막에 한 행동이 정한다)
+      } else c.deleted = true;
       renderHead(c);
     }
   }
