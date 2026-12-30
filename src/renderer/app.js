@@ -1,5 +1,5 @@
 'use strict';
-/* global api, GLMUI */
+/* global api, GLMUI, askConfirm */
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -691,7 +691,7 @@ ${userModelsHTML()}</section>
             S = await call(api.saveKey, k); render(); openSettings(); toast('z.ai 키를 저장했습니다', 'ok'); break;
           }
           case 'del-key':
-            if (!confirm('저장된 z.ai 키를 삭제할까요?')) return;
+            if (!await askConfirm('저장된 z.ai 키를 삭제할까요?')) return;
             S = await call(api.deleteKey); render(); openSettings(); break;
           case 'glm-check': runTool('위임 연결 점검', () => api.glmCheck()); break;
           case 'save-defaults': S = await call(api.saveDefaults, readProfile(v('defaults'))); render(); toast('새 폴더 기본값을 저장했습니다', 'ok'); break;
@@ -918,7 +918,7 @@ ${connField}
           const np = S.config.projects.find(x => x.id === p.id);
           if (np) openProjectDialog(np);
         } else if (act === 'remove') {
-          if (!confirm(`${p.name}을(를) 목록에서 뺄까요? 폴더와 파일은 그대로 남습니다.`)) return;
+          if (!await askConfirm(`${p.name}을(를) 목록에서 뺄까요? 폴더와 파일은 그대로 남습니다.`)) return;
           S = await call(api.removeProject, p.id); selected.delete(p.id); render(); closeDialog();
         } else if (act === 'up' || act === 'down') { S = await call(api.moveProject, p.id, act === 'up' ? -1 : 1); render(); }
       });

@@ -1,5 +1,5 @@
 'use strict';
-/* global api, MD, FMT, WSTAB, GLMUI */
+/* global api, askConfirm, MD, FMT, WSTAB, GLMUI */
 // 런처 안 채팅: 탭 하나가 대화 세션 하나. 실제 세션은 메인 프로세스의 채팅 호스트(SDK)가 돌리고
 // 이벤트(api.onChatEvent)를 받아 그린다. 탭 줄·사이드바는 workspace.js가 담당한다.
 window.ChatUI = (() => {
@@ -69,7 +69,7 @@ window.ChatUI = (() => {
     <span class="grow"></span>
     <button type="button" class="btn ghost sm chat-toterm">터미널로 이어가기</button>
   </div>
-  <div class="chat-reopen" hidden><span class="muted">세션이 닫혔습니다</span><button type="button" class="btn sm chat-reopen-btn">다시 열기</button></div>
+  <div class="chat-reopen" hidden><span class="muted">세션이 닫혔습니다. 메시지를 보내면 이어서 다시 엽니다</span><button type="button" class="btn sm chat-reopen-btn">다시 열기</button></div>
 </div>`;
     const c = {
       id: chatId, projectId: project.id, project, title: title || '',
@@ -85,6 +85,8 @@ window.ChatUI = (() => {
       tools: new Map(), agents: new Map(), reqs: new Map(),
       images: [], commands: null, cmdLoading: false,
       ac: { open: false, items: [], idx: -1 },
+      wantModel: null, wantPerm: null, modelSeq: 0, permSeq: 0, // 사용자가 고른 값(다시 이어질 때 옮긴다)·마지막 변경 번호
+      sending: false, resumeGone: false, limitHinted: false,
       lastEsc: 0, folded: [], foldedOpen: false, agentTypes: null,
     };
     if (c.everyday) { // 일상 대화 채팅: 위임 현황·터미널로 이어가기는 쓰지 않는다
@@ -532,7 +534,8 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   function syncModelSel(c) {
     const kind = c.project.mode === 'glm' ? 'glm' : 'claude';
     const list = deps.models(kind) || [];
-    const cur = c.model || '';
+    const pair = c.project.mode === 'glm' ? c.project.worker : c.project.main;
+    const cur = c.model || (pair && pair.model) || ''; // 첫 응답 전에는 폴더 설정의 모델을 보여 준다
     const keySaved = deps.keySaved ? deps.keySaved() : true;
     // z.ai 키가 없으면 GLM 모델은 선택하지 못하게 잠근다(현재 값은 그대로 보여 준다)
     let html = list.map(m => `<option value="${esc(m.id)}"${m.id === cur ? ' selected' : ''}${GLMUI.optionLocked(keySaved, m.id) ? ' disabled' : ''}>${esc(m.label || m.id)}</option>`).join('');
@@ -556,9 +559,20 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     c.statEl.textContent = parts.join(' · ');
     c.statEl.title = `캐시 읽기 ${num(u.cacheRead).toLocaleString('en-US')} · 캐시 쓰기 ${num(u.cacheCreate).toLocaleString('en-US')}`
       + (ev.costUsd ? ` · $${Number(ev.costUsd).toFixed(2)}` : '');
+    if (ev.isError) addLimitHint(c, c.list, ev.text, false); // 오류 이벤트 없이 결과 문구로만 온 한도 오류
     deps.onState(c, 'result');
   }
+  /** 한도·크레딧 오류면 box 아래에 안내 한 줄을 붙인다(한 번 보낸 메시지에 한 번만) */
+  function addLimitHint(c, box, message, auth) {
+    const text = window.FMT && !c.limitHinted ? FMT.limitHint(message, auth) : '';
+    if (!text) return;
+    c.limitHinted = true;
+    const p = el('p', 'muted');
+    p.textContent = text;
+    if (box === c.list) append(c, p); else box.appendChild(p);
+  }
   function onError(c, ev) {
+    if (/no conversation found/i.test(ev.message || '')) c.resumeGone = true; // 이어받을 기록이 없다: 다음에는 새 세션으로 연다
     const box = el('div', 'card errc');
     if (ev.auth) {
       // 일상 대화에서는 터미널 대신 로그인용 창을 연다(prereq:login)
@@ -578,6 +592,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
       title.textContent = '오류';
       box.appendChild(title);
       box.appendChild(pre);
+      addLimitHint(c, box, ev.message, ev.auth);
     }
     const d = el('div', 'msg ai');
     d.appendChild(box);
@@ -585,9 +600,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   }
   function onClosed(c) {
     c.closed = true;
-    c.busy = false;
-    c.ta.disabled = true;
-    c.sendBtn.hidden = true;
+    c.busy = false; // 입력 칸과 보내기는 그대로 둔다: 보내면 다시 이어서 연다(send → revive)
     c.stopBtn.hidden = true;
     c.reopenBar.hidden = false;
     hideThinking(c);
@@ -615,8 +628,40 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     c.ta.style.height = `${Math.min(need, max)}px`;
     c.ta.style.overflowY = need > max ? 'auto' : 'hidden'; // 내용이 넘칠 때만 스크롤 막대
   }
+  /** 모델·권한 변경: 닫힌 세션이면 고른 값만 기억하고(다시 열 때 적용), 실패하면 이전 값으로 되돌리고 알린다 */
+  async function changeModel(c, v) {
+    const seq = ++c.modelSeq;
+    const r = c.closed ? { ok: true } : await safe(() => api.chatSetModel(c.id, v), { ok: false });
+    if (r && r.ok) { c.model = v; c.wantModel = v; }
+    if (seq !== c.modelSeq) return false; // 그 사이 다시 골랐다: 화면은 마지막 변경이 정한다
+    syncModelSel(c);
+    renderHead(c);
+    if (r && r.ok) return true;
+    if (r && r.error) deps.toast(`모델을 바꾸지 못했습니다: ${r.error}`, 'err');
+    return false;
+  }
+  async function changePerm(c, v) {
+    const seq = ++c.permSeq;
+    const r = c.closed ? { ok: true } : await safe(() => api.chatSetPermissionMode(c.id, v), { ok: false });
+    if (r && r.ok) { c.permissionMode = r.mode || v; c.wantPerm = c.permissionMode; }
+    if (seq !== c.permSeq) return false;
+    setPermSel(c);
+    if (r && r.ok) return true;
+    if (r && r.error) deps.toast(`권한을 바꾸지 못했습니다: ${r.error}`, 'err');
+    return false;
+  }
   async function send(c) {
-    if (c.closed) return;
+    if (c.sending) return;
+    c.sending = true;
+    try {
+      if (!c.closed) await sendNow(c);
+      else if (c.ta.value.trim() || c.images.length) {
+        const r = await reopen(c);
+        if (r && r.ready && !r.chat.closed) await sendNow(r.chat); // 열자마자 끝난 세션이면 글을 남겨 두고 멈춘다(되풀이 방지)
+      }
+    } finally { c.sending = false; }
+  }
+  async function sendNow(c) {
     const text = c.ta.value.replace(/\s+$/, '');
     if (!text.trim() && !c.images.length) return;
     const images = c.images.map(i => ({ mediaType: i.mediaType, data: i.data }));
@@ -736,17 +781,11 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
     c.stopBtn.addEventListener('click', () => interrupt(c));
     c.jumpBtn.addEventListener('click', () => scrollEnd(c));
     c.foldBtn.addEventListener('click', () => unfold(c));
-    c.modelSel.addEventListener('change', async () => {
-      const r = await safe(() => api.chatSetModel(c.id, c.modelSel.value));
-      if (r && r.ok) { c.model = c.modelSel.value; renderHead(c); }
-      else syncModelSel(c);
-    });
+    c.modelSel.addEventListener('change', () => { changeModel(c, c.modelSel.value); });
     c.permSel.addEventListener('change', async () => {
       const v = c.permSel.value;
-      if (v === 'bypassPermissions' && !confirm('전부 허용은 모든 도구 실행을 묻지 않고 진행합니다. 계속할까요?')) { setPermSel(c); return; }
-      const r = await safe(() => api.chatSetPermissionMode(c.id, v));
-      if (r && r.ok) c.permissionMode = (r.mode || v);
-      else setPermSel(c);
+      if (v === 'bypassPermissions' && !await askConfirm('전부 허용은 모든 도구 실행을 묻지 않고 진행합니다. 계속할까요?')) { setPermSel(c); return; }
+      changePerm(c, v);
     });
     c.sidBtn.addEventListener('click', () => {
       if (c.sessionId) navigator.clipboard.writeText(c.sessionId).then(() => deps.toast('세션 id를 복사했습니다')).catch(() => {});
@@ -755,7 +794,11 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
       if (c.sessionId) navigator.clipboard.writeText(c.sessionId).then(() => deps.toast('세션 id를 복사했습니다')).catch(() => {});
     });
     $('.chat-toterm', c.el).addEventListener('click', () => toTerm(c));
-    $('.chat-reopen-btn', c.reopenBar).addEventListener('click', () => reopen(c));
+    $('.chat-reopen-btn', c.reopenBar).addEventListener('click', async () => {
+      if (c.sending) return;
+      c.sending = true;
+      try { await reopen(c); } finally { c.sending = false; }
+    });
     $('.chat-runs', c.el).addEventListener('click', () => { if (deps.toggleRuns) deps.toggleRuns(); });
     c.list.addEventListener('scroll', () => { c.jumpBtn.hidden = nearBottom(c); });
     c.list.addEventListener('click', e => {
@@ -777,18 +820,27 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
 
   // ── 터미널로 옮기기·다시 열기
   async function toTerm(c) {
-    if (c.busy && !confirm('응답 중입니다. 중단하고 터미널로 옮길까요?')) return;
+    if (c.busy && !await askConfirm('응답 중입니다. 중단하고 터미널로 옮길까요?')) return;
     const sid = c.sessionId;
     const p = c.project;
     await close(c.id, { force: true });
     deps.openTerm(p, sid);
   }
+  /** 닫힌 대화를 새 세션으로 이어 연다. 새 세션이 열린 뒤에야 옛 화면을 지우고, 쓰던 글·이미지·고른 모델·권한을 옮긴다.
+   *  ready가 false면 고른 모델·권한이 적용되지 않은 것이다(그 설정으로 보내지 않도록 전송을 멈춘다). */
   async function reopen(c) {
-    const p = c.project;
-    const sid = c.sessionId;
-    const title = c.title;
+    const n = await open(c.project, { resume: c.resumeGone ? null : c.sessionId, title: c.title, replace: c });
+    if (!n) return null;
+    n.ta.value = c.ta.value;
+    n.images = c.images;
+    renderImages(n);
     discard(c.id);
-    await open(p, { resume: sid, title });
+    autosize(n);
+    n.ta.focus();
+    let ready = true;
+    if (c.wantModel) ready = await changeModel(n, c.wantModel);
+    if (c.wantPerm && !(await changePerm(n, c.wantPerm))) ready = false;
+    return { chat: n, ready };
   }
   function discard(id) { // 화면만 지운다(호스트에는 아무 요청도 보내지 않는다)
     const c = chats.get(id);
@@ -818,7 +870,11 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
         syncModelSel(c);
         setPermSel(c);
         break;
-      case 'user': addUser(c, ev.text || '', num(ev.images), !!ev.queued); break;
+      case 'settings': // 시간 제한 뒤 늦게 적용된 변경: 화면을 실제 값에 맞춘다
+        if (ev.model) { c.model = ev.model; syncModelSel(c); renderHead(c); }
+        if (ev.permissionMode) { c.permissionMode = ev.permissionMode; setPermSel(c); }
+        break;
+      case 'user': c.limitHinted = false; addUser(c, ev.text || '', num(ev.images), !!ev.queued); break;
       case 'thinking': if (!ev.parent) showThinking(c); break;
       case 'delta': onDelta(c, ev); break;
       case 'assistant': onAssistant(c, ev); break;
@@ -859,7 +915,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
       } else if (b.kind === 'tool' && b.id) addTool(c, b, null);
     }
     if (!blocks.some(b => b.kind === 'text') && c.stream) settleStream(c, c, null);
-    if (ev.model) { c.model = ev.model; syncModelSel(c); renderHead(c); }
+    if (ev.model && ev.model !== '<synthetic>') { c.model = ev.model; syncModelSel(c); renderHead(c); } // <synthetic> = 오류 안내용 가짜 응답
     deps.onState(c);
   }
   function onToolResult(c, ev) {
@@ -892,7 +948,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   async function open(project, opts = {}) {
     if (!hasApi('chatOpen') || !hasApi('onChatEvent')) { deps.toast('이 앱 버전에서는 채팅을 지원하지 않습니다 (앱 업데이트 필요)', 'warn'); return null; }
     if (opts.resume) {
-      const hit = [...chats.values()].find(c => c.sessionId === opts.resume);
+      const hit = [...chats.values()].find(c => c.sessionId === opts.resume && c !== opts.replace);
       if (hit) { deps.onActivate(hit.id); return hit; }
     }
     const r = await safe(() => api.chatOpen({ projectId: project.id, resume: opts.resume || undefined }));
@@ -907,7 +963,8 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   async function close(id, opts = {}) {
     const c = chats.get(id);
     if (!c) return true;
-    if (!opts.force && (c.busy || c.reqs.size > 0) && !confirm('응답 중인 대화 탭을 닫을까요? 진행 중인 작업이 멈춥니다.')) return false;
+    if (!opts.force && (c.busy || c.reqs.size > 0) && !await askConfirm('응답 중인 대화 탭을 닫을까요? 진행 중인 작업이 멈춥니다.')) return false;
+    if (!chats.has(id)) return true; // 묻는 사이 이미 닫혔다
     if (hasApi('chatClose')) { try { await api.chatClose(id); } catch { /* 이미 닫힘 */ } }
     discard(id);
     return true;
@@ -929,7 +986,7 @@ ${(Array.isArray(q.options) ? q.options : []).map((o, oi) => `
   function insertToActive(text) {
     const s = String(text ?? '');
     if (!s) return false;
-    const c = [...chats.values()].find(x => !x.el.hidden && !x.closed);
+    const c = [...chats.values()].find(x => !x.el.hidden);
     if (!c) return false;
     const start = c.ta.selectionStart == null ? c.ta.value.length : c.ta.selectionStart;
     const end = c.ta.selectionEnd == null ? start : c.ta.selectionEnd;

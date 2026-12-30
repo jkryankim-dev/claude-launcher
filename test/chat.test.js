@@ -84,6 +84,7 @@ function makeHost(sdk, opt = {}) {
     loadSdk: opt.loadSdk || (async () => sdk),
     onEvent: opt.onEvent || events.push,
     permissionTimeoutMs: opt.permissionTimeoutMs,
+    controlTimeoutMs: opt.controlTimeoutMs,
   });
   return { host, events };
 }
@@ -896,4 +897,81 @@ test('chat: kind는 목록·init 이벤트에 실리고, 안 주면 기존 필�
   assert.equal('kind' in iev2, false);
   assert.equal('kind' in host.list()[0], false);
   host.close('c2');
+});
+
+// ── 권한·모델 변경이 응답 없는 세션에서 영원히 기다리지 않는다 ──
+const within = (p, ms = 1500) => {
+  let t;
+  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('끝나지 않음')), ms); })]).finally(() => clearTimeout(t));
+};
+
+test('chat: 응답 없는 세션의 권한·모델 변경은 시간 제한 뒤 오류로 끝난다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk, { controlTimeoutMs: 30 });
+  await opened(host, 'c1', { model: 'fable' });
+  queries[0].setPermissionMode = queries[0].setModel = () => new Promise(() => {});
+  const want = { ok: false, error: '세션이 응답하지 않습니다. 새 대화를 열어 주세요.' };
+  assert.deepEqual(await within(host.setPermissionMode('c1', 'acceptEdits')), want);
+  assert.deepEqual(await within(host.setModel('c1', 'sonnet')), want);
+  assert.equal(host.list()[0].model, 'fable', '적용되지 않은 모델은 기록하지 않는다');
+  assert.equal(host.send('c1', { text: '다시' }).ok, true, '실패 뒤에도 보낼 수 있다');
+  host.close('c1');
+});
+
+test('chat: 변경을 기다리는 중 세션이 끝나거나 닫히면 바로 오류를 돌려준다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk);
+  for (const end of [q => q.finish(), q => q.breakWith(new Error('exited with code 1')), () => host.close('c1')]) {
+    await opened(host, 'c1');
+    const q = queries[queries.length - 1];
+    q.setPermissionMode = () => new Promise(() => {});
+    const p = host.setPermissionMode('c1', 'acceptEdits');
+    end(q);
+    const r = await within(p);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /세션이 끝났습니다/);
+    assert.equal((await host.setPermissionMode('c1', 'plan')).ok, false, '끝난 세션은 곧바로 거절');
+  }
+});
+
+test('chat: 시간 제한 뒤 늦게 적용된 변경은 settings 이벤트로 실제 값을 알린다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host, events } = makeHost(sdk, { controlTimeoutMs: 20 });
+  await opened(host, 'c1');
+  let answer;
+  queries[0].setPermissionMode = () => new Promise(r => { answer = r; });
+  assert.equal((await within(host.setPermissionMode('c1', 'acceptEdits'))).ok, false);
+  answer({ mode: 'acceptEdits' });
+  assert.deepEqual(await events.wait(e => e.type === 'settings'), { chat: 'c1', type: 'settings', permissionMode: 'acceptEdits' });
+  host.close('c1');
+});
+
+test('chat: rate_limit 오류 뒤에도 세션이 살아 있어 권한·모델 변경과 다시 보내기가 된다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host, events } = makeHost(sdk);
+  await opened(host, 'c1', { model: 'fable', systemPrompt: '비서', settingSources: [], kind: 'everyday' });
+  const it = queries[0].params.prompt;
+  host.send('c1', { text: '안녕' });
+  await it.next();
+  queries[0].push(assistantMsg([textBlock('API Error: Request rejected (429)')], { error: 'rate_limit' }));
+  queries[0].push(resultMsg({ is_error: true, result: 'API Error: Request rejected (429)' }));
+  const err = await events.wait(e => e.type === 'error');
+  assert.equal(err.message, 'rate_limit');
+  assert.equal('auth' in err, false, '로그인 카드로 가지 않는다');
+  await events.wait(e => e.type === 'status' && e.busy === false);
+  assert.deepEqual(await within(host.setPermissionMode('c1', 'acceptEdits')), { ok: true, mode: 'acceptEdits' });
+  assert.deepEqual(await within(host.setModel('c1', 'sonnet')), { ok: true });
+  assert.equal(host.send('c1', { text: '다시' }).ok, true);
+  assert.equal((await it.next()).value.message.content, '다시');
+  host.close('c1');
+});
+
+test('chat: 전부 허용 거절(세션이 그 옵션으로 열리지 않음)은 한국어로 알린다', async () => {
+  const { sdk, queries } = fakeSdk();
+  const { host } = makeHost(sdk);
+  await opened(host, 'c1');
+  queries[0].setPermissionMode = async () => { throw new Error('Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions'); };
+  const r = await host.setPermissionMode('c1', 'bypassPermissions');
+  assert.deepEqual(r, { ok: false, error: '이 세션은 전부 허용으로 열리지 않아 바꿀 수 없습니다.' });
+  host.close('c1');
 });

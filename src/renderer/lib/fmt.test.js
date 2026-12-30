@@ -2,7 +2,7 @@
 // 표시용 포맷 함수 테스트: src/renderer/lib/fmt.js
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { relTime, groupOf, sessionGroups, lineDiff, fmtElapsed, shortModel } = require('./fmt');
+const { limitHint, LIMIT_HINT, relTime, groupOf, sessionGroups, lineDiff, fmtElapsed, shortModel } = require('./fmt');
 
 const NOW = new Date('2026-11-26T15:00:00+09:00').getTime();
 const at = (iso, h, m) => new Date(iso).getTime();
@@ -81,4 +81,15 @@ test('shortModel', () => {
   assert.equal(shortModel(''), '');
   assert.equal(shortModel(null), '');
   assert.equal(shortModel('claude-'), 'claude-', '접두사만 있으면 그대로');
+});
+
+test('limitHint: 한도·크레딧 오류에만 안내, 로그인 오류와 겹치지 않는다', () => {
+  for (const m of ['rate_limit', 'Rate Limit exceeded', 'rate_limit_error', 'billing_error', 'API Error: Request rejected (429) · Your CREDIT BALANCE is too low',
+    'Claude usage limit reached', "You've hit your weekly limit · resets 3pm", '5-hour limit reached', 'You are out of usage credits']) {
+    assert.equal(limitHint(m), LIMIT_HINT, m);
+  }
+  for (const m of ['', null, undefined, 'authentication_failed', 'Invalid credentials', 'context limit exceeded', '턴 한도 초과', 'process exited with code 1', 'server_error']) {
+    assert.equal(limitHint(m), '', String(m));
+  }
+  assert.equal(limitHint('rate_limit · please login', true), '', '로그인 카드가 뜨는 오류에는 붙이지 않는다');
 });

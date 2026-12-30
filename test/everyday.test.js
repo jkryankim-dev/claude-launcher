@@ -81,11 +81,26 @@ test('config: 옛 config(일상 대화 없음) → ensureEveryday → normalize 
   assert.equal(ev.openWith, 'chat');
   assert.deepEqual(ev.ext, { studio: false });
   assert.ok(!('remote' in ev));
-  assert.deepEqual(ev.main, config.DEFAULTS.main, '처음 main 값은 DEFAULTS');
+  assert.deepEqual(ev.main, { model: 'sonnet', effort: 'medium' }, '새 일상 대화의 main은 sonnet으로 고정');
   const again = config.normalize(JSON.parse(JSON.stringify(c)));
   assert.equal(again.projects.filter(config.isEveryday).length, 1);
   assert.deepEqual(again.projects[0], ev, '정규화 왕복 안정');
   assert.equal(config.ensureEveryday(again, home), false, '두 번째는 바꾼 것이 없음');
+});
+
+test('config: ensureEveryday — 저장된 기본값이 fable이어도 새 일상 대화는 sonnet, 있는 항목의 fable은 유지', () => {
+  const c = config.normalize({ defaults: { main: { model: 'fable', effort: 'high' } } });
+  assert.equal(c.defaults.main.model, 'fable', '저장된 새 폴더 기본값은 바꾸지 않는다');
+  const home = path.join(tmp(), 'h');
+  assert.equal(config.ensureEveryday(c, home), true);
+  assert.equal(c.projects[0].main.model, 'sonnet', '일상 대화 새 항목은 기본값과 무관하게 sonnet');
+  assert.equal(c.projects[0].main.effort, 'medium');
+  assert.equal(config.addProject(c, 'C:\\dev\\new').main.model, 'fable', '새 폴더는 저장된 기본값(fable)을 따른다');
+  const home2 = tmp();
+  const c2 = config.normalize({ projects: [{ id: 'everyday', kind: 'everyday', path: path.join(home2, 'everyday'), main: { model: 'fable', effort: 'low' } }] });
+  assert.equal(config.ensureEveryday(c2, home2), false, 'path가 같으면 바꾼 것이 없음');
+  assert.equal(c2.projects[0].main.model, 'fable', '이미 있는 일상 대화의 모델은 유지');
+  assert.equal(c2.projects[0].main.effort, 'low');
 });
 
 test('config: 저장된 일상 대화가 mode split·openWith wt·ext.studio true·remote·이름이 달라도 표대로 돌아온다', () => {

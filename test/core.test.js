@@ -47,6 +47,28 @@ test('config: 기본값 채우기, 잘못된 값 교정, 폴더 추가(중복 �
   assert.equal(c.projects.length, 1);
 });
 
+test('config: 기본 메인 모델 sonnet — 빈 config는 새 기본값, 저장된 fable은 유지, 기본 effort는 sonnet이 지원', () => {
+  assert.equal(config.DEFAULTS.main.model, 'sonnet');
+  assert.equal(config.normalize({}).defaults.main.model, 'sonnet', '빈 config → 새 기본값');
+  assert.equal(config.normalize(null).defaults.main.model, 'sonnet', '깨진(읽기 실패) config → 새 기본값');
+  // 저장된 defaults.main.model: 'fable' → 정규화 뒤에도 fable, 그 상태에서 addProject한 새 폴더도 fable
+  const c = config.normalize({ defaults: { main: { model: 'fable', effort: 'high' } } });
+  assert.equal(c.defaults.main.model, 'fable', '저장된 새 폴더 기본값은 불변');
+  assert.equal(config.addProject(c, '/x/new').main.model, 'fable', '새 폴더는 저장된 기본값을 따른다');
+  // 프로젝트에 저장된 main.model: 'fable' → 유지
+  const c2 = config.normalize({ projects: [{ path: '/x/a', main: { model: 'fable', effort: 'high' } }] });
+  assert.equal(c2.projects[0].main.model, 'fable', '저장된 프로젝트 값은 불변');
+  // 값이 없거나 깨진 경우에만 새 기본값이 들어간다
+  const c3 = config.normalize({ defaults: { main: { model: '   ' } }, projects: [{ path: '/x/b', main: { model: '' } }] });
+  assert.equal(c3.defaults.main.model, 'sonnet', '깨진 기본값은 새 기본값');
+  assert.equal(c3.projects[0].main.model, 'sonnet', '프로젝트의 빈 모델은 (정규화된) 기본값 상속');
+  // 기본 effort는 기본 메인 모델(sonnet)의 efforts 목록 안에 있다
+  const cat = JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog.json'), 'utf8'));
+  const m = cat.claude.models.find(x => x.id === config.DEFAULTS.main.model);
+  assert.ok(m, '기본 메인 모델이 catalog.json에 있다');
+  assert.ok(m.efforts.includes(config.DEFAULTS.main.effort), `기본 effort(${config.DEFAULTS.main.effort})는 sonnet이 지원`);
+});
+
 test('catalog: 번들·캐시 중 높은 버전, 직접 추가 모델 병합, 차이 계산, 주소', () => {
   const d = tmp();
   const P = { bundledCatalog: path.join(ROOT, 'catalog.json'), catalogCache: path.join(d, 'cache.json') };

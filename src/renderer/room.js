@@ -487,7 +487,8 @@ ${req.canAlways ? '<button type="button" class="btn sm" data-a="always">항상 �
     const v = rooms.get(id);
     if (!v) return true;
     const s = v.snap.state;
-    if ((s === 'running' || s === 'paused') && !confirm('대화방을 닫으면 두 참가자 세션이 끝납니다. 닫을까요?')) return false;
+    if ((s === 'running' || s === 'paused') && !await askConfirm('대화방을 닫으면 두 참가자 세션이 끝납니다. 닫을까요?')) return false;
+    if (!rooms.has(id)) return true; // 묻는 사이 이미 닫혔다
     if (hasApi('roomClose')) { try { await api.roomClose({ room: id }); } catch { /* 이미 닫힘 */ } }
     discard(id);
     return true;

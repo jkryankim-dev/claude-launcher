@@ -117,7 +117,8 @@ window.TermUI = (() => {
   async function close(sid) {
     const t = terms.get(sid);
     if (!t) return true;
-    if (t.alive && !confirm(`${t.name} 세션을 끝낼까요? 실행 중인 작업도 멈춥니다.`)) return false;
+    if (t.alive && !await askConfirm(`${t.name} 세션을 끝낼까요? 실행 중인 작업도 멈춥니다.`)) return false;
+    if (!terms.has(sid)) return true; // 묻는 사이 이미 닫혔다
     try { await api.termKill(sid); } catch { /* 무시 */ }
     t.term.dispose();
     t.el.remove();

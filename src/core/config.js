@@ -8,12 +8,15 @@ const tiers = require('./tiers');
 
 const MODES = ['split', 'claude', 'glm'];
 const OPEN_WITH = ['inapp', 'tab', 'window', 'vscode', 'chat'];
-const DEFAULTS = { mode: 'split', main: { model: 'fable', effort: 'medium' }, worker: { model: 'glm-5.3', effort: 'max' }, tiers: tiers.TIER_DEFAULTS, openWith: 'inapp', extraArgs: '', ext: { studio: false } };
+// 기본 메인 모델은 sonnet — 요금제에 Fable이 없으면 rate_limit(크레딧 없음) 오류가 난다. 저장된 값은 normalize가 바꾸지 않는다.
+const DEFAULTS = { mode: 'split', main: { model: 'sonnet', effort: 'medium' }, worker: { model: 'glm-5.3', effort: 'max' }, tiers: tiers.TIER_DEFAULTS, openWith: 'inapp', extraArgs: '', ext: { studio: false } };
 const SETTINGS = { autoUpdate: true, terminal: 'wt', keepShell: true, claudeMd: true, githubToken: '', catalogUrl: '', zaiBaseUrl: 'https://api.z.ai/api/anthropic', glmConfigDir: '' };
 
 // 일상 대화(코딩이 아닌 개인 비서 세션) 고정 특수 프로젝트: id·kind가 'everyday'이고 mode·openWith·ext가 고정이다.
 const EVERYDAY_ID = 'everyday';
 const isEveryday = p => !!(p && p.kind === 'everyday');
+// 일상 대화 새 항목의 main: 가벼운 용도라 저장된 기본값·DEFAULTS와 무관하게 sonnet으로 고정한다(이미 있는 항목은 그대로 둔다).
+const EVERYDAY_MAIN = { model: 'sonnet', effort: 'medium' };
 
 const str = (v, d) => (typeof v === 'string' && v.trim() ? v.trim() : d);
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -160,7 +163,7 @@ function ensureEveryday(c, homeDir) {
   const want = path.join(homeDir, 'everyday');
   const i = c.projects.findIndex(isEveryday);
   if (i < 0) {
-    c.projects.unshift({ id: EVERYDAY_ID, kind: 'everyday', name: '일상 대화', path: want, ...profile({}, DEFAULTS), mode: 'claude', openWith: 'chat', ext: { studio: false } });
+    c.projects.unshift({ id: EVERYDAY_ID, kind: 'everyday', name: '일상 대화', path: want, ...profile({}, { ...DEFAULTS, main: EVERYDAY_MAIN }), mode: 'claude', openWith: 'chat', ext: { studio: false } });
     return true;
   }
   const cur = c.projects[i];

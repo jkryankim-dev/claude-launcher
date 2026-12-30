@@ -88,5 +88,13 @@
     return /^claude-/i.test(s) ? (s.slice(7) || s) : s;
   }
 
-  return { relTime, groupOf, sessionGroups, lineDiff, fmtElapsed, shortModel };
+  // 사용 한도·크레딧 오류 안내. 로그인 오류(ev.auth)는 로그인 카드가 따로 있으므로 여기서 다루지 않는다
+  const LIMIT_RE = /rate[\s_-]?limit|billing_error|credit balance|(?:out of|insufficient|not enough|no|extra) (?:usage )?credits?\b|(?:usage|session|weekly|hour|opus|sonnet|fable) limit|hit your limit/i;
+  const LIMIT_HINT = '요금제에 없는 모델이거나 사용 한도를 다 쓴 경우입니다. 아래 모델 선택에서 Sonnet으로 바꿔 다시 보내 보세요.';
+  /** 오류 문구가 한도·크레딧 문제로 보이면 안내 한 줄, 아니면 '' */
+  function limitHint(message, auth) {
+    return !auth && LIMIT_RE.test(String(message == null ? '' : message)) ? LIMIT_HINT : '';
+  }
+
+  return { limitHint, LIMIT_HINT, relTime, groupOf, sessionGroups, lineDiff, fmtElapsed, shortModel };
 });

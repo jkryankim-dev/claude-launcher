@@ -9,6 +9,10 @@ const SUMMARY_MAX = 120;
 const SUMMARY_KEYS = ['file_path', 'command', 'pattern', 'description', 'prompt', 'url', 'skill', 'query'];
 const STDERR_LINES = 20;
 const AUTH_RE = /login|auth|401|credential/i;
+const CONTROL_TIMEOUT_MS = 15000; // 모델·권한 변경 응답을 기다리는 한도
+const NO_ANSWER = '세션이 응답하지 않습니다. 새 대화를 열어 주세요.';
+const NO_BYPASS = '이 세션은 전부 허용으로 열리지 않아 바꿀 수 없습니다.';
+const ENDED = '세션이 끝났습니다. 메시지를 다시 보내거나 새 대화를 열어 주세요.';
 const FATAL_STDERR_RE = /fatal|panic|crash|\berror\b/i;
 
 /** 긴 문자열을 n자로 자르고 잘린 길이를 표시한다. */
@@ -97,7 +101,7 @@ function toolResultText(content) {
   return '';
 }
 
-function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
+function createChatHost({ loadSdk, onEvent, permissionTimeoutMs, controlTimeoutMs = CONTROL_TIMEOUT_MS } = {}) {
   if (typeof onEvent !== 'function') throw new Error('createChatHost: onEvent 콜백이 필요합니다');
   const sessions = new Map();
   let reqN = 0;
@@ -147,6 +151,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     emit(s, { type: 'closed', reason });
     s.closed = true;
     s.inputClosed = true;
+    s.end();
     wakeInput(s);
     sessions.delete(s.id);
   }
@@ -414,7 +419,10 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
       stderrTail: [],
       query: null,
       abort: new AbortController(),
+      ended: null, // 세션이 끝나면 풀리는 약속(응답을 기다리던 변경 요청을 바로 끝낸다)
+      end: null,
     };
+    s.ended = new Promise(resolve => { s.end = resolve; });
     sessions.set(id, s);
     const canUse = canUseTool.bind(s);
     const options = { settingSources: Array.isArray(settingSources) ? settingSources : ['user', 'project', 'local'], includePartialMessages: true, canUseTool: canUse, abortController: s.abort };
@@ -522,28 +530,40 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
     return { ok: true };
   }
 
+  /** 세션에 변경 요청을 보내고 결과를 기다린다. 응답이 없거나(시간 제한) 그 사이 세션이 끝나면 오류를 돌려준다.
+   *  apply(res)는 실제로 적용됐을 때만 불러 상태를 기록하고 돌려줄 값을 만든다. 시간 제한 뒤에 늦게 적용되면
+   *  화면이 이전 값으로 되돌아가 있으므로 settings 이벤트로 실제 값을 알린다. */
+  async function control(s, request, apply) {
+    let timer = null;
+    let late = false;
+    const work = (async () => request())().then(res => {
+      const out = apply(res);
+      if (late) emit(s, { type: 'settings', ...out });
+      return { ok: true, ...out };
+    }, err => {
+      const m = String((err && err.message) || err);
+      return { ok: false, error: s.closed ? ENDED : /dangerously-skip-permissions/.test(m) ? NO_BYPASS : cut(m, 300) };
+    });
+    const timeout = new Promise(resolve => { timer = setTimeout(() => { late = true; resolve({ ok: false, error: NO_ANSWER }); }, controlTimeoutMs); });
+    const ended = s.ended.then(() => ({ ok: false, error: ENDED }));
+    try { return await Promise.race([work, ended, timeout]); } finally { clearTimeout(timer); }
+  }
+
   async function setModel(id, model) {
     const s = sessions.get(id);
     if (!s || s.closed) return { ok: false, error: '닫힌 세션입니다' };
-    try {
-      await s.query.setModel(model);
-      s.model = model || null;
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: cut((err && err.message) || String(err), 300) };
-    }
+    const r = await control(s, () => s.query.setModel(model), () => { s.model = model || null; return { model: s.model }; });
+    return r.ok ? { ok: true } : r;
   }
 
   async function setPermissionMode(id, mode) {
     const s = sessions.get(id);
     if (!s || s.closed) return { ok: false, error: '닫힌 세션입니다' };
-    try {
-      const res = await s.query.setPermissionMode(mode);
+    const r = await control(s, () => s.query.setPermissionMode(mode), res => {
       s.permissionMode = (res && res.mode) || mode; // 실제 적용된 모드를 기록한다
-      return { ok: true, mode: s.permissionMode };
-    } catch (err) {
-      return { ok: false, error: cut((err && err.message) || String(err), 300) };
-    }
+      return { permissionMode: s.permissionMode };
+    });
+    return r.ok ? { ok: true, mode: r.permissionMode } : r;
   }
 
   async function commands(id) {
@@ -571,6 +591,7 @@ function createChatHost({ loadSdk, onEvent, permissionTimeoutMs } = {}) {
       emit(s, { type: 'closed', reason: 'closed' });
       s.closed = true;
       s.inputClosed = true;
+      s.end();
       wakeInput(s);
       sessions.delete(s.id);
     }
